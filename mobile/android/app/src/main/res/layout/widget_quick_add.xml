@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The home screen widget (QuickAddWidget): search, scan, photo. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:baselineAligned="false"
+    android:gravity="center"
+    android:orientation="horizontal"
+    android:padding="6dp">
+
+    <LinearLayout
+        android:id="@+id/widget_search"
+        style="@style/WidgetButton"
+        android:contentDescription="@string/widget_search">
+        <ImageView style="@style/WidgetIcon" android:src="@drawable/ic_widget_search" android:importantForAccessibility="no" />
+        <TextView style="@style/WidgetLabel" android:text="@string/widget_search" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_scan"
+        style="@style/WidgetButton"
+        android:contentDescription="@string/widget_scan">
+        <ImageView style="@style/WidgetIcon" android:src="@drawable/ic_widget_scan" android:importantForAccessibility="no" />
+        <TextView style="@style/WidgetLabel" android:text="@string/widget_scan" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_photo"
+        style="@style/WidgetButton"
+        android:contentDescription="@string/widget_photo">
+        <ImageView style="@style/WidgetIcon" android:src="@drawable/ic_widget_photo" android:importantForAccessibility="no" />
+        <TextView style="@style/WidgetLabel" android:text="@string/widget_photo" />
+    </LinearLayout>
+</LinearLayout>

@@ -5,4 +5,9 @@
     <string name="update_text">Tocca per aggiornare. I tuoi dati restano.</string>
     <string name="update_ready_text">Pronto. Tocca per installare, i tuoi dati restano.</string>
     <string name="update_install">Installa</string>
+    <string name="widget_name">Registra un pasto</string>
+    <string name="widget_description">Cerca, scansiona un codice a barre o fotografa un pasto</string>
+    <string name="widget_search">Cerca</string>
+    <string name="widget_scan">Scansiona</string>
+    <string name="widget_photo">Foto</string>
 </resources>

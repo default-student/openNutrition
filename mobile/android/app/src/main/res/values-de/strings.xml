@@ -5,4 +5,9 @@
     <string name="update_text">Tippen zum Aktualisieren. Deine Daten bleiben.</string>
     <string name="update_ready_text">Bereit. Tippen zum Installieren, deine Daten bleiben.</string>
     <string name="update_install">Installieren</string>
+    <string name="widget_name">Essen eintragen</string>
+    <string name="widget_description">Suchen, Barcode scannen oder Mahlzeit fotografieren</string>
+    <string name="widget_search">Suchen</string>
+    <string name="widget_scan">Scannen</string>
+    <string name="widget_photo">Foto</string>
 </resources>

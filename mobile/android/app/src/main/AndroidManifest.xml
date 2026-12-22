@@ -63,6 +63,20 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- The home screen widget: search, scan, photo. Its buttons start MainActivity with the
+             page to open (QuickAddWidget.ACTION_OPEN), nothing runs in the background. -->
+        <receiver
+            android:name=".QuickAddWidget"
+            android:exported="false"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_add_info" />
+        </receiver>
+
         <!-- Photos taken for a meal or a nutrition label (<input type="file" capture>): Capacitor
              hands the camera app a file of ours to write into. -->
         <provider

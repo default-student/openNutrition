@@ -40,6 +40,9 @@ public class MainActivity extends BridgeActivity {
 
         Channel.started(this);
 
+        // started from the home screen widget: straight to the page its button names
+        openFromWidget(getIntent());
+
         // Back (the button or the gesture) goes back in the web view's history, and leaves the app
         // where there is nothing to go back to. The offline screen sits on top of the page that
         // failed, so going back from it would only fail again: it leaves the app as well.
@@ -64,6 +67,24 @@ public class MainActivity extends BridgeActivity {
         // the page asks OnUpdate.opened() whether it was the update notification (sideloaded APK)
         setIntent(intent);
         Channel.handle(this, intent);
+        openFromWidget(intent);
+    }
+
+    /**
+     * A tap on the home screen widget (QuickAddWidget): open that page on the saved server, or in
+     * the on-phone app. With neither chosen yet the app starts as always, on the server picker.
+     * On a fresh start this replaces the shell's hop to the server's start page; the bridge for
+     * the server is already in place (remoteBridge.allow above).
+     */
+    private void openFromWidget(android.content.Intent intent) {
+        String path = QuickAddWidget.pathOf(intent);
+        if (path == null || bridge == null) return;
+        // once only: turning the phone or coming back to the app must not open the page again
+        intent.setAction(null);
+        String origin = OnServerPlugin.savedOrigin(this);
+        if (origin == null && !(OnServerPlugin.isLocal(this) && OnWebViewClient.hasLocalApp(this))) return;
+        String target = (origin == null ? bridge.getLocalUrl() : origin) + path;
+        bridge.getWebView().post(() -> bridge.getWebView().loadUrl(target));
     }
 
     RemoteBridge remoteBridge() {

@@ -5,4 +5,9 @@
     <string name="update_text">Touchez pour mettre à jour. Vos données restent.</string>
     <string name="update_ready_text">Prête. Touchez pour installer, vos données restent.</string>
     <string name="update_install">Installer</string>
+    <string name="widget_name">Noter un repas</string>
+    <string name="widget_description">Chercher, scanner un code-barres ou photographier un repas</string>
+    <string name="widget_search">Chercher</string>
+    <string name="widget_scan">Scanner</string>
+    <string name="widget_photo">Photo</string>
 </resources>

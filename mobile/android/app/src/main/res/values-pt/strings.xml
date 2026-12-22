@@ -5,4 +5,9 @@
     <string name="update_text">Toca para atualizar. Os teus dados ficam.</string>
     <string name="update_ready_text">Pronta. Toca para instalar, os teus dados ficam.</string>
     <string name="update_install">Instalar</string>
+    <string name="widget_name">Registar comida</string>
+    <string name="widget_description">Procurar, ler um código de barras ou fotografar uma refeição</string>
+    <string name="widget_search">Procurar</string>
+    <string name="widget_scan">Ler código</string>
+    <string name="widget_photo">Foto</string>
 </resources>

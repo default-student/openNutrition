@@ -9,4 +9,9 @@
     <string name="update_text">Tap to update. Your data stays.</string>
     <string name="update_ready_text">Ready. Tap to install, your data stays.</string>
     <string name="update_install">Install</string>
+    <string name="widget_name">Log food</string>
+    <string name="widget_description">Search, scan a barcode or photograph a meal</string>
+    <string name="widget_search">Search</string>
+    <string name="widget_scan">Scan</string>
+    <string name="widget_photo">Photo</string>
 </resources>
