@@ -1,7 +1,8 @@
 // Open Food Facts: packaged foods, brands, barcodes, label nutrients.
 // Data: ODbL 1.0 (attribution + share-alike for the database). Images: CC BY-SA 3.0.
 // API etiquette (https://openfoodfacts.github.io/openfoodfacts-server/api/): send a descriptive
-// User-Agent, at most 100 product reads/min and 10 searches/min. ProviderThrottle enforces that.
+// User-Agent, at most 15 product reads/min and 10 searches/min per address. ProviderThrottle enforces that
+// (OFF_READS_PER_MINUTE, OFF_SEARCHES_PER_MINUTE).
 
 import { allBarcodeKeys, normalizeBarcode } from '@/lib/barcode'
 import { energyLooksInconsistent } from '@/lib/nutrients/calc'
@@ -267,12 +268,62 @@ export function normalizeOffProduct(p: any): NormalizedFood | null {
   }
 }
 
-const readThrottle = new ProviderThrottle('Open Food Facts', 100, 60_000)
-const searchThrottle = new ProviderThrottle('Open Food Facts', 10, 60_000)
+let throttles: { key: string; read: ProviderThrottle; search: ProviderThrottle } | null = null
+function offThrottles(reads: number, searches: number) {
+  const key = `${reads}/${searches}`
+  if (throttles?.key !== key) throttles = { key, read: new ProviderThrottle('Open Food Facts', reads, 60_000), search: new ProviderThrottle('Open Food Facts', searches, 60_000) }
+  return throttles
+}
+
+const SESSION_TTL_MS = 12 * 3600_000
+const SESSION_RETRY_MS = 10 * 60_000
+let session: { key: string; cookie: string | null; until: number } | null = null
+
+/** Tests sign in more than once. */
+export function resetOffSession() {
+  session = null
+  throttles = null
+}
+
+/**
+ * The session cookie of the operator's Open Food Facts account (OFF_USER, OFF_PASSWORD), or null.
+ * Open Food Facts calls the session cookie its preferred way to authenticate; a session only works
+ * from the address that opened it, which a server always is. Reads need no account, so a sign-in
+ * that fails never stops a lookup: the request goes out without a cookie and the sign-in is tried
+ * again ten minutes later. The password is sent to OFF_BASE_URL only, over the sign-in form.
+ */
+export async function offSession(signal?: AbortSignal): Promise<string | null> {
+  const c = config()
+  if (!c.OFF_USER || !c.OFF_PASSWORD) return null
+  const key = `${c.OFF_BASE_URL}|${c.OFF_USER}`
+  if (session?.key === key && session.until > Date.now()) return session.cookie
+  let cookie: string | null = null
+  try {
+    const timeout = AbortSignal.timeout(c.OFF_TIMEOUT_MS)
+    const res = await fetch(`${c.OFF_BASE_URL}/cgi/session.pl`, {
+      method: 'POST',
+      headers: { 'User-Agent': c.OFF_USER_AGENT, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ user_id: c.OFF_USER, password: c.OFF_PASSWORD, '.submit': 'Sign-in' }).toString(),
+      redirect: 'manual',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    const value = res.headers.getSetCookie().map((line) => line.split(';')[0].trim()).find((pair) => pair.startsWith('session=') && pair.length > 'session='.length)
+    cookie = value ?? null
+  } catch {
+    cookie = null
+  }
+  session = { key, cookie, until: Date.now() + (cookie ? SESSION_TTL_MS : SESSION_RETRY_MS) }
+  return cookie
+}
 
 export function offAdapter(): FoodSourceAdapter {
   const c = config()
-  const headers = { 'User-Agent': c.OFF_USER_AGENT, Accept: 'application/json' }
+  const base = { 'User-Agent': c.OFF_USER_AGENT, Accept: 'application/json' }
+  const withSession = async (signal?: AbortSignal): Promise<Record<string, string>> => {
+    const cookie = await offSession(signal)
+    return cookie ? { ...base, Cookie: cookie } : base
+  }
+  const { read: readThrottle, search: searchThrottle } = offThrottles(c.OFF_READS_PER_MINUTE, c.OFF_SEARCHES_PER_MINUTE)
   return {
     id: 'off',
     name: 'Open Food Facts',
@@ -281,7 +332,7 @@ export function offAdapter(): FoodSourceAdapter {
     async lookupBarcode(gtin, signal) {
       readThrottle.take()
       const url = `${c.OFF_BASE_URL}/api/v2/product/${encodeURIComponent(gtin)}.json?fields=${OFF_FIELDS}`
-      const r = await fetchJson('Open Food Facts', url, { headers, signal, timeoutMs: c.OFF_TIMEOUT_MS })
+      const r = await fetchJson('Open Food Facts', url, { headers: await withSession(signal), signal, timeoutMs: c.OFF_TIMEOUT_MS })
       const data = r.data as any
       if (r.status === 404 || !data || data.status === 0 || !data.product) return null
       return normalizeOffProduct({ ...data.product, code: data.product.code ?? data.code ?? gtin })
@@ -301,7 +352,7 @@ export function offAdapter(): FoodSourceAdapter {
         u.searchParams.set('tag_contains_0', 'contains')
         u.searchParams.set('tag_0', opts.countryTag)
       }
-      const r = await fetchJson('Open Food Facts', u.toString(), { headers, signal: opts.signal, timeoutMs: c.OFF_TIMEOUT_MS * 2 })
+      const r = await fetchJson('Open Food Facts', u.toString(), { headers: await withSession(opts.signal), signal: opts.signal, timeoutMs: c.OFF_TIMEOUT_MS * 2 })
       const data = r.data as any
       if (!data || !Array.isArray(data.products)) throw new ProviderError('Open Food Facts', 'invalid_response', 'Unexpected search response')
       return data.products.map(normalizeOffProduct).filter((x: NormalizedFood | null): x is NormalizedFood => x !== null)

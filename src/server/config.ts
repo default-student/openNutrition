@@ -36,6 +36,12 @@ const schema = z.object({
   OFF_BASE_URL: z.string().default('https://world.openfoodfacts.org'),
   OFF_USER_AGENT: z.string().default('openNutrition/0.1 (self-hosted; https://github.com/DuarteSantos8/openNutrition)'),
   OFF_TIMEOUT_MS: z.coerce.number().int().min(500).default(6000),
+  /** Optional Open Food Facts account: requests then carry its session (see offSession in sources/off.ts). */
+  OFF_USER: z.string().optional(),
+  OFF_PASSWORD: z.string().optional(),
+  /** This server's own budget per minute; Open Food Facts publishes 15 product reads and 10 searches per address. */
+  OFF_READS_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(15),
+  OFF_SEARCHES_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(10),
 
   USDA_ENABLED: bool(false),
   USDA_API_KEY: z.string().optional(),

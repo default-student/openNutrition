@@ -20,8 +20,10 @@ energy within 10 %) are listed for a moderator, who can link them (`duplicate_of
 ## Open Food Facts
 
 - **Live**: barcode lookups (after the local catalogue misses) and explicit "Search Open Food Facts".
-  Requests send `OFF_USER_AGENT` (set a contact address), stay below 100 product reads and 10 searches per
-  minute (enforced client side), time out after `OFF_TIMEOUT_MS`, and misses are cached for 10 minutes.
+  Requests send `OFF_USER_AGENT` (set a contact address), stay below 15 product reads and 10 searches per
+  minute (Open Food Facts' limits per address; enforced client side, `OFF_READS_PER_MINUTE` and
+  `OFF_SEARCHES_PER_MINUTE`). With `OFF_USER` and `OFF_PASSWORD` set, requests carry that account's session;
+  reads work without one, time out after `OFF_TIMEOUT_MS`, and misses are cached for 10 minutes.
   Found products are stored in the catalogue with their attribution.
 - **Bulk**: download `openfoodfacts-products.jsonl.gz` from https://world.openfoodfacts.org/data and filter:
   `npm run import:off -- ./imports/openfoodfacts-products.jsonl.gz --country=switzerland`.
