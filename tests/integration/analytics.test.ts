@@ -132,7 +132,7 @@ describe('integration tokens (future openGym link)', () => {
     expect((await call(summary, 'GET', '/api/v1/integration/summary?from=2026-10-05&to=2026-10-08', { headers: auth })).status).toBe(401)
   })
   it('rejects unknown scopes and forged tokens', async () => {
-    expect((await call(createToken, 'POST', '/x', { cookie: alice.cookie, body: { name: 'x', scopes: ['diary:write'] } })).status).toBe(400)
+    expect((await call(createToken, 'POST', '/x', { cookie: alice.cookie, body: { name: 'x', scopes: ['account:write'] } })).status).toBe(400)
     expect((await call(summary, 'GET', '/api/v1/integration/summary?from=2026-10-05&to=2026-10-08', { headers: { authorization: 'Bearer on_forged' } })).status).toBe(401)
   })
 })
