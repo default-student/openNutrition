@@ -32,6 +32,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- "Share" on a photo in the gallery or any other app: the picture goes to the photo
+                 page, which reads the meal from it (OnSharePlugin). One picture at a time. -->
+            <intent-filter android:label="@string/share_photo">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
         </activity>
 
         <!-- The barcode scanner (ScanActivity, opened by OnScanPlugin): the camera with zxing-cpp,

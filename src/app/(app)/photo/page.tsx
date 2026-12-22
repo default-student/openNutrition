@@ -12,6 +12,7 @@ import Icon from '@/components/Icon'
 import { DatePill, ErrorBox, Header, NumberInput, Skeleton, toast, errorText } from '@/components/ui'
 import { api, ApiError, invalidate, useApi } from '@/lib/client/api'
 import { localISO, relDay } from '@/lib/client/format'
+import { callNative, hasPlugin } from '@/lib/client/native'
 import { nutrientsFor } from '@/lib/nutrients/calc'
 import type { Food } from '@/lib/client/types'
 import type { MessageKey } from '@/i18n'
@@ -185,6 +186,25 @@ export default function PhotoPage() {
       setBusy(false)
     }
   }
+
+  // A photo shared to the Android app from the gallery (OnSharePlugin): the app opens this page
+  // with ?shared=1 and hands the picture over once, as if it had been chosen here.
+  const shared = params.get('shared') === '1'
+  useEffect(() => {
+    if (!shared || !hasPlugin('OnShare')) return
+    const u = new URL(window.location.href)
+    u.searchParams.delete('shared')
+    window.history.replaceState(window.history.state, '', u)
+    callNative<{ data?: string; mime?: string }>('OnShare', 'take')
+      .then((r) => {
+        if (!r.data) return
+        const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))
+        void onFile(new File([bytes], 'shared.jpg', { type: r.mime ?? 'image/jpeg' }))
+      })
+      .catch(() => toast(t('photo.sharedFailed'), true))
+    // once, when the page opens: onFile and t are the ones of that first render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shared])
 
   async function cancel() {
     if (pending) await api(`/api/v1/ai/analyses/${pending.id}`, { method: 'DELETE' }).catch(() => {})

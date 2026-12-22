@@ -25,6 +25,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OnScanPlugin.class);
         registerPlugin(OnFilesPlugin.class);
         registerPlugin(OnHealthPlugin.class);
+        registerPlugin(OnSharePlugin.class);
         // the sideloaded APK adds its updater, the Play build nothing (src/<channel>/…/Channel.java)
         Channel.registerPlugins(this);
         super.onCreate(savedInstanceState);
@@ -42,6 +43,8 @@ public class MainActivity extends BridgeActivity {
 
         // started from the home screen widget: straight to the page its button names
         openFromWidget(getIntent());
+        // or with a photo shared from the gallery: to the photo page, which picks the picture up
+        openShared(getIntent());
 
         // Back (the button or the gesture) goes back in the web view's history, and leaves the app
         // where there is nothing to go back to. The offline screen sits on top of the page that
@@ -68,6 +71,7 @@ public class MainActivity extends BridgeActivity {
         setIntent(intent);
         Channel.handle(this, intent);
         openFromWidget(intent);
+        openShared(intent);
     }
 
     /**
@@ -83,6 +87,27 @@ public class MainActivity extends BridgeActivity {
         intent.setAction(null);
         String origin = OnServerPlugin.savedOrigin(this);
         if (origin == null && !(OnServerPlugin.isLocal(this) && OnWebViewClient.hasLocalApp(this))) return;
+        open(path);
+    }
+
+    /**
+     * A picture shared to the app ("Share" in the gallery): kept for the photo page (OnSharePlugin),
+     * which opens and reads the meal from it as if it had been chosen there. Signed out, the
+     * server's sign-in page comes first and leads on to the photo page.
+     */
+    private void openShared(android.content.Intent intent) {
+        android.net.Uri image = OnSharePlugin.imageOf(intent);
+        if (image == null || bridge == null) return;
+        // once only, as for the widget
+        intent.setAction(null);
+        if (OnServerPlugin.savedOrigin(this) == null && !(OnServerPlugin.isLocal(this) && OnWebViewClient.hasLocalApp(this))) return;
+        OnSharePlugin.keep(image);
+        open("/photo?shared=1");
+    }
+
+    /** Load a page of the saved server, or of the on-phone app. */
+    private void open(String path) {
+        String origin = OnServerPlugin.savedOrigin(this);
         String target = (origin == null ? bridge.getLocalUrl() : origin) + path;
         bridge.getWebView().post(() -> bridge.getWebView().loadUrl(target));
     }

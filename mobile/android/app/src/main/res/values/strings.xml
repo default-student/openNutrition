@@ -14,4 +14,5 @@
     <string name="widget_search">Search</string>
     <string name="widget_scan">Scan</string>
     <string name="widget_photo">Photo</string>
+    <string name="share_photo">Log meal from photo</string>
 </resources>

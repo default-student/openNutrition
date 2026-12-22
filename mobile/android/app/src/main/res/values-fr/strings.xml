@@ -10,4 +10,5 @@
     <string name="widget_search">Chercher</string>
     <string name="widget_scan">Scanner</string>
     <string name="widget_photo">Photo</string>
+    <string name="share_photo">Noter un repas depuis la photo</string>
 </resources>
