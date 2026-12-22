@@ -16,8 +16,8 @@
 >
 > **What it publishes**
 >
-> - Images: `ghcr.io/default-student/opennutrition` and `ghcr.io/default-student/opennutrition-tools` (amd64 only, tagged with the version and `latest`).
-> - Android APK: [Releases](https://github.com/default-student/openNutrition/releases), tagged `lh-v<version>`. It has the original's package name but another signing key, so it cannot be installed over the original app (remove that one first), and it does not update itself from inside the app.
+> - Images: `ghcr.io/default-student/opennutrition` and `ghcr.io/default-student/opennutrition-tools` (amd64 only, tagged with the build such as `0.3.3-lh.4`, and with the version and `latest`, which move with every build).
+> - Android APK: [Releases](https://github.com/default-student/openNutrition/releases), one release per build, tagged `lh-v<version>-lh.<build>`; a published APK is never replaced, and the build number is what the app and the server show as their version. It has the original's package name but another signing key, so it cannot be installed over the original app (remove that one first). It updates itself from inside the app, from the branch `fork-updates` of this repository.
 > - No iPhone build, no Play Store build, no website.
 >
 > Same licence as the original (AGPL-3.0-or-later). Nothing here is endorsed by the original's author; the badges and download buttons below are the original's.

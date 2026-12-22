@@ -4,9 +4,16 @@ name: Fork release
 # upstream release, merges it into main, and builds what the fork runs on:
 #   ghcr.io/default-student/opennutrition        the server (Dockerfile target "app")
 #   ghcr.io/default-student/opennutrition-tools  seeding, imports and migrations (target "tools")
-#   openNutrition-LH-<version>.apk               the signed Android app, on the release lh-v<version>
-# A version is built once: while its release has an APK, nothing is built again, unless the
-# workflow is started by hand with "force".
+#   openNutrition-LH-<version>-lh.<n>.apk        the signed Android app, on the release lh-v<version>-lh.<n>
+# An upstream version is built once: while a release of it has an APK, nothing is built again,
+# unless the workflow is started by hand with "force".
+#
+# Every build counts on its own: <n> is the number of this workflow run. It is in the version the
+# app and the server show (0.3.3-lh.4), in the APK's versionCode (1000 + n, so Android takes every
+# build as an update of the one before), in the image tags and in the release tag. Nothing that was
+# published is replaced: a release is only ever created, and two builds never look the same.
+# The app finds a new build by itself: the branch fork-updates holds app/version.json and the APK
+# it names (one commit, replaced with every build), which is the address the fork's APK asks.
 
 on:
   workflow_dispatch:
@@ -36,6 +43,8 @@ jobs:
       build: ${{ steps.push.outputs.build || steps.resolve.outputs.build }}
       source_sha: ${{ steps.push.outputs.source_sha || steps.resolve.outputs.source_sha }}
       version: ${{ steps.resolve.outputs.version }}
+      full_version: ${{ steps.number.outputs.full_version }}
+      version_code: ${{ steps.number.outputs.version_code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +59,22 @@ jobs:
           set -euo pipefail
           git remote add upstream https://github.com/DuarteSantos8/openNutrition.git
           python3 scripts/fork-release.py resolve
+      # A run that is started again keeps its number: it may finish a build that broke off, but
+      # never publish a second build under a number that is already out.
+      - name: Number this build
+        id: number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          FULL="$VERSION-lh.$GITHUB_RUN_NUMBER"
+          if gh release view "lh-v$FULL" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release lh-v$FULL exists. Start a new run instead of running this one again."
+            exit 1
+          fi
+          echo "full_version=$FULL" >> "$GITHUB_OUTPUT"
+          echo "version_code=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
       - name: Merge upstream source and push main
         id: push
         if: steps.resolve.outputs.merge_tag != ''
@@ -116,13 +141,17 @@ jobs:
           target: ${{ matrix.target }}
           platforms: linux/amd64
           push: true
+          build-args: |
+            NEXT_PUBLIC_APP_VERSION=${{ needs.resolve.outputs.full_version }}
           tags: |
+            ghcr.io/default-student/${{ matrix.image }}:${{ needs.resolve.outputs.full_version }}
             ghcr.io/default-student/${{ matrix.image }}:${{ needs.resolve.outputs.version }}
             ghcr.io/default-student/${{ matrix.image }}:latest
           labels: |
             org.opencontainers.image.title=${{ matrix.image }}
             org.opencontainers.image.source=https://github.com/default-student/openNutrition
             org.opencontainers.image.revision=${{ needs.resolve.outputs.source_sha }}
+            org.opencontainers.image.version=${{ needs.resolve.outputs.full_version }}
             org.opencontainers.image.licenses=AGPL-3.0-or-later
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
@@ -132,6 +161,8 @@ jobs:
     if: needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      UPDATE_BASE: https://raw.githubusercontent.com/default-student/openNutrition/fork-updates/app/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -154,16 +185,20 @@ jobs:
         run: node scripts/build-shell.mjs && npx cap sync android
         working-directory: mobile
       # The updater of the fork's APK must never offer upstream's build (another signing key): it
-      # asks an address of the fork, which answers nothing until the fork publishes a version.json.
+      # asks an address of the fork, the branch fork-updates, which the last step here writes.
       - name: Build the fork APK
-        run: ./gradlew --no-daemon assembleSideloadRelease -PupdateBase=https://raw.githubusercontent.com/default-student/openNutrition/fork-updates/app/
+        env:
+          FULL_VERSION: ${{ needs.resolve.outputs.full_version }}
+          VERSION_CODE: ${{ needs.resolve.outputs.version_code }}
+        run: ./gradlew --no-daemon assembleSideloadRelease "-PupdateBase=$UPDATE_BASE" "-PversionNameOverride=$FULL_VERSION" "-PversionCodeOverride=$VERSION_CODE"
         working-directory: mobile/android
       - name: Sign and verify the APK
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          VERSION: ${{ needs.resolve.outputs.version }}
+          VERSION: ${{ needs.resolve.outputs.full_version }}
+          VERSION_CODE: ${{ needs.resolve.outputs.version_code }}
         run: |
           set -euo pipefail
           test -n "$ANDROID_KEYSTORE_B64"
@@ -181,28 +216,61 @@ jobs:
             --key-pass env:ANDROID_KEYSTORE_PASSWORD \
             --out "$APK" "$RUNNER_TEMP/aligned.apk"
           "$BT/apksigner" verify --print-certs "$APK"
+          # The APK must say this build's own number, or it would look like another build.
+          BADGE="$("$BT/aapt2" dump badging "$APK")"
+          BADGE="${BADGE%%$'\n'*}"
+          echo "$BADGE"
+          case "$BADGE" in *" versionCode='$VERSION_CODE' versionName='$VERSION' "*) ;; *) echo "::error::The APK does not carry $VERSION ($VERSION_CODE)."; exit 1 ;; esac
           (cd "$RUNNER_TEMP" && sha256sum "$(basename "$APK")" > "$APK.sha256")
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
           rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/aligned.apk"
-      - name: Publish the APK on the fork release
+      - name: Publish the APK on a release of its own
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.resolve.outputs.version }}
+          FULL_VERSION: ${{ needs.resolve.outputs.full_version }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
         run: |
           set -euo pipefail
-          TAG="lh-v$VERSION"
-          NOTES="openNutrition fork: the signed Android APK (server mode, with the home screen widget). Server images: ghcr.io/default-student/opennutrition:$VERSION and opennutrition-tools:$VERSION.
+          NOTES="openNutrition fork, build $FULL_VERSION: the signed Android APK (server mode, with the home screen widget). Server images: ghcr.io/default-student/opennutrition:$FULL_VERSION and opennutrition-tools:$FULL_VERSION (also :$VERSION and :latest, which move with every build).
 
           Source commit: $SOURCE_SHA"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH" "$APK_PATH.sha256" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
-          else
-            gh release create "$TAG" "$APK_PATH" "$APK_PATH.sha256" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$SOURCE_SHA" \
-              --title "openNutrition LH $VERSION" \
-              --notes "$NOTES" \
-              --latest
-          fi
+          # Only ever created: fails when the tag exists, and never replaces a published file.
+          gh release create "lh-v$FULL_VERSION" "$APK_PATH" "$APK_PATH.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_SHA" \
+            --title "openNutrition LH $FULL_VERSION" \
+            --notes "$NOTES" \
+            --latest
+      # Last, when everything else is out: from here on the installed apps offer this build.
+      - name: Tell the installed apps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL_VERSION: ${{ needs.resolve.outputs.full_version }}
+          VERSION_CODE: ${{ needs.resolve.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/fork-updates"
+          mkdir -p "$OUT/app"
+          cp "$APK_PATH" "$OUT/app/"
+          APK_PATH="$APK_PATH" UPDATE_BASE="$UPDATE_BASE" python3 - > "$OUT/app/version.json" <<'PY'
+          import hashlib, json, os
+          apk = os.environ["APK_PATH"]
+          data = open(apk, "rb").read()
+          print(json.dumps({"android": {
+              "version": os.environ["FULL_VERSION"],
+              "build": int(os.environ["VERSION_CODE"]),
+              "url": os.environ["UPDATE_BASE"] + os.path.basename(apk),
+              "sha256": hashlib.sha256(data).hexdigest(),
+              "size": len(data),
+              "minSdk": 24,
+          }}, indent=2))
+          PY
+          cat "$OUT/app/version.json"
+          cd "$OUT"
+          git init -q -b fork-updates
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app
+          git commit -q -m "Build $FULL_VERSION"
+          git push --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" fork-updates

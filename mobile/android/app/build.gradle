@@ -13,7 +13,8 @@ android {
         // Raise by one for every build that leaves this machine: Android only installs an update
         // whose versionCode is higher than the one on the phone.
         versionCode((project.findProperty('versionCodeOverride') ?: '11') as int)
-        versionName mobilePackage.version
+        // -PversionNameOverride=… for a fork, whose builds count on their own (0.3.3-lh.4)
+        versionName(project.findProperty('versionNameOverride') ?: mobilePackage.version)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

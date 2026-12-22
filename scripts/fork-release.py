@@ -2,8 +2,10 @@
 """Fork release workflow: is there a newer stable upstream release to merge, and is a build due?
 
 Writes to GITHUB_OUTPUT: version (the version main will have), merge_tag and upstream_sha (set when
-upstream has a newer stable release than main), build (true when the fork release of that version
-has no APK yet) and source_sha (main as checked out).
+upstream has a newer stable release than main), build (true when no fork release of that version
+has an APK yet) and source_sha (main as checked out).
+
+Every build has a release of its own, lh-v<version>-lh.<build>: a published APK is never replaced.
 """
 import base64
 import json
@@ -40,10 +42,17 @@ def newest_stable(releases):
     return max(stable, key=lambda release: version_key(release["tag_name"]))
 
 
-def decide(local_version, upstream_version, fork_release, force=False):
+def builds_of(releases, version):
+    """The fork's releases of one upstream version: lh-v0.3.3-lh.4, and lh-v0.3.3 from before builds were numbered."""
+    tag = re.compile(re.escape(RELEASE_PREFIX + version) + r"(-lh\.\d+)?")
+    return [release for release in releases if tag.fullmatch(release.get("tag_name", ""))]
+
+
+def decide(local_version, upstream_version, fork_releases, force=False):
     target = max((local_version, upstream_version), key=version_key)
     merge = version_key(target) > version_key(local_version)
-    has_apk = any(asset.get("name", "").lower().endswith(".apk") for asset in (fork_release or {}).get("assets", []))
+    has_apk = any(asset.get("name", "").lower().endswith(".apk")
+                  for release in builds_of(fork_releases, target) for asset in release.get("assets", []))
     return {"version": target, "merge": merge, "build": "true" if force or not has_apk else "false"}
 
 
@@ -64,14 +73,8 @@ def main():
     upstream_tag = newest_stable(api_json(f"repos/{UPSTREAM}/releases?per_page=100", paginate=True))["tag_name"]
     package = api_json(f"repos/{UPSTREAM}/contents/package.json?ref={upstream_tag}")
     upstream_version = json.loads(base64.b64decode(package["content"]).decode())["version"]
-    fork_release = None
-    target = max((local_version, upstream_version), key=version_key)
-    try:
-        fork_release = api_json(f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/{RELEASE_PREFIX}{target}")
-    except subprocess.CalledProcessError as error:
-        if "HTTP 404" not in error.stderr:
-            raise
-    result = decide(local_version, upstream_version, fork_release, os.environ.get("FORCE_BUILD") == "true")
+    fork_releases = api_json(f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100", paginate=True)
+    result = decide(local_version, upstream_version, fork_releases, os.environ.get("FORCE_BUILD") == "true")
     upstream_sha = ""
     if result["merge"]:
         ref = "refs/remotes/upstream/fork-release"

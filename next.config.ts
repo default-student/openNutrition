@@ -7,7 +7,7 @@ try { version = JSON.parse(readFileSync(`${process.cwd()}/package.json`, 'utf8')
 
 const nextConfig: NextConfig = {
   output: 'standalone',
-  env: { NEXT_PUBLIC_APP_VERSION: process.env.NEXT_PUBLIC_APP_VERSION ?? version },
+  env: { NEXT_PUBLIC_APP_VERSION: process.env.NEXT_PUBLIC_APP_VERSION || version },
   poweredByHeader: false,
   // Upgrade reminders in next dev/build and the default for `next upgrade --agent` (security advisories only).
   experimental: { agentUpgrade: 'security' },

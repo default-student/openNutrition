@@ -11,6 +11,8 @@ RUN npm ci --no-audit --no-fund
 FROM deps AS build
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+# The version Settings shows, when it is not the one in package.json (a fork's build number).
+ARG NEXT_PUBLIC_APP_VERSION
 RUN npm run build
 
 FROM deps AS tools
