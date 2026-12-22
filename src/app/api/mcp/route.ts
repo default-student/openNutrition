@@ -6,7 +6,7 @@
 // event stream (GET answers 405, which the protocol allows). The token decides which tools are
 // listed; the tools themselves are in src/modules/mcp/tools.ts. See docs/MCP.md.
 import { getDb } from '@/db'
-import { INSTRUCTIONS, TOOLS, toolError, type ToolCtx } from '@/modules/mcp/tools'
+import { INSTRUCTIONS, toolError, toolsFor, type ToolCtx } from '@/modules/mcp/tools'
 import { authenticate } from '@/server/session'
 
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
@@ -30,7 +30,7 @@ async function handle(ctx: ToolCtx, scopes: string[], m: Rpc): Promise<object | 
   // a notification (no id) is never answered
   if (m.id === undefined) return null
   const ok = (result: unknown) => ({ jsonrpc: '2.0', id, result })
-  const tools = TOOLS.filter((t) => scopes.includes(t.scope))
+  const tools = toolsFor(scopes)
   switch (m.method) {
     case 'initialize': {
       const asked = m.params?.protocolVersion
@@ -81,14 +81,14 @@ export async function POST(req: Request): Promise<Response> {
     const auth = await authenticate(db, req)
     if (!auth || auth.via !== 'token') return httpError(401, 'This token is not valid (revoked?)', { 'www-authenticate': 'Bearer error="invalid_token"' })
     const scopes = auth.scopes ?? []
-    if (!TOOLS.some((t) => scopes.includes(t.scope))) return httpError(403, 'This token is not for an assistant: make one in Settings with "Assistant: read diary"')
+    if (!toolsFor(scopes).length) return httpError(403, 'This token is not for an assistant: make one in Settings with "Assistant: read diary"')
     let message: unknown
     try {
       message = await req.json()
     } catch {
       return reply(rpcError(null, -32700, 'Parse error'), 400)
     }
-    const ctx = { db, user: auth.user }
+    const ctx = { db, user: auth.user, authorization: req.headers.get('authorization') ?? undefined }
     if (Array.isArray(message)) {
       if (!message.length || message.length > 20) return reply(rpcError(null, -32600, 'A batch holds 1 to 20 messages'), 400)
       const out = []

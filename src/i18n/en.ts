@@ -704,6 +704,8 @@ const en = {
   'settings.scopeDiaryReadSub': 'For an AI assistant over MCP (address /api/mcp): your entries, targets and the food search.',
   'settings.scopeDiaryWrite': 'Assistant: log food',
   'settings.scopeDiaryWriteSub': 'For an AI assistant over MCP: add foods to your diary, change and remove entries.',
+  'settings.scopeAssistant': 'Assistant: everything in the diary',
+  'settings.scopeAssistantSub': 'For your own AI assistant: also portions, favourites, saved meals, recipes, supplements, body weight and targets. Not your account or its settings.',
   'pair.row': 'Link openGym',
   'pair.rowSub': 'A code instead of copying a token',
   'pair.localOnly': 'Needs openNutrition on your own server: openGym cannot reach an app that runs on this phone only.',

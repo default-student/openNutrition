@@ -7,7 +7,7 @@
 >
 > | Change | Where |
 > |---|---|
-> | **MCP for AI assistants**: `POST /api/mcp` lets an assistant (Claude Code and others) read the diary and log food you describe, with two new token scopes (`diary:read`, `diary:write`) | [docs/MCP.md](docs/MCP.md) |
+> | **MCP for AI assistants**: `POST /api/mcp` lets an assistant (Claude Code and others) read the diary and log food you describe, with token scopes of its own (`diary:read`, `diary:write`, and `app:assistant` for everything around the diary: supplements, portions, favourites, body weight, targets) | [docs/MCP.md](docs/MCP.md) |
 > | **Android: share a photo from the gallery** to the app; it opens the photo page and reads the meal from it | `OnSharePlugin.java` |
 > | **Android: home screen widget** with Search, Scan and Photo | `QuickAddWidget.java` |
 > | **Open Food Facts**: 15 product reads and 10 searches a minute as its API asks (the original allows 100), both adjustable, and an optional account (`OFF_USER`, `OFF_PASSWORD`) | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |

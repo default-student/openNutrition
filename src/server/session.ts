@@ -118,11 +118,45 @@ async function sessionUser(db: Db, token: string): Promise<AuthContext | null> {
   return { user: row.user, via: 'session', scopes: null, sessionId: id }
 }
 
-/** Session-only access to the full app. API tokens are limited to the scopes they were granted. */
+/**
+ * The scope of a token for the person's own AI assistant (MCP, src/modules/mcp): it may use the
+ * app's ordinary routes for what a diary is made of, as the person would in the app.
+ */
+export const ASSISTANT_SCOPE = 'app:assistant'
+
+/**
+ * What such a token reaches. A list of what is allowed, so a route added later stays closed until
+ * it is named here. Never the account itself: sign-in, password, passkeys, sessions, tokens,
+ * settings, export, imports, admin, push, the links to other apps and the photo analysis.
+ */
+const ASSISTANT_ANY = /^\/api\/v1\/(diary|foods|favourites|saved-meals|recipes|supplements|stack|intakes|body-weights|measurements|barcode|me\/servings|me\/targets)(\/|$)/
+const ASSISTANT_READ = /^\/api\/v1\/(me|me\/progress|analytics\/[a-z]+|checkin|sources|integration\/opengym\/training)$/
+
+export function assistantMayCall(req: Request): boolean {
+  let path: string
+  try {
+    path = new URL(req.url).pathname
+  } catch {
+    return false
+  }
+  // a path that had to be normalised is not one of ours
+  if (path.includes('//') || path.includes('..') || path.includes('%')) return false
+  if (ASSISTANT_ANY.test(path)) return true
+  return (req.method === 'GET' || req.method === 'HEAD') && ASSISTANT_READ.test(path)
+}
+
+/**
+ * Session-only access to the full app. API tokens are limited to the scopes they were granted:
+ * a route names the scope it accepts, and the routes that name none take the assistant's scope
+ * where assistantMayCall allows it.
+ */
 export async function requireUser(db: Db, req: Request, scope?: string): Promise<AuthContext> {
   const ctx = await authenticate(db, req)
   if (!ctx) throw new HttpError(401, 'unauthenticated', 'Sign in required')
-  if (ctx.via === 'token' && (!scope || !ctx.scopes?.includes(scope))) throw new HttpError(403, 'insufficient_scope', 'This token cannot access this resource')
+  if (ctx.via === 'token') {
+    const allowed = scope ? ctx.scopes?.includes(scope) : ctx.scopes?.includes(ASSISTANT_SCOPE) && assistantMayCall(req)
+    if (!allowed) throw new HttpError(403, 'insufficient_scope', 'This token cannot access this resource')
+  }
   return ctx
 }
 

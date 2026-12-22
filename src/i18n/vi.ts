@@ -696,6 +696,8 @@ const vi: Record<MessageKey, string> = {
   'settings.scopeDiaryReadSub': 'Dành cho trợ lý AI qua MCP (địa chỉ /api/mcp): các mục đã ghi, mục tiêu và tìm kiếm thực phẩm.',
   'settings.scopeDiaryWrite': 'Trợ lý: ghi món ăn',
   'settings.scopeDiaryWriteSub': 'Dành cho trợ lý AI qua MCP: thêm thực phẩm vào nhật ký, sửa và xóa mục.',
+  'settings.scopeAssistant': 'Trợ lý: mọi thứ trong nhật ký',
+  'settings.scopeAssistantSub': 'Dành cho trợ lý AI của riêng bạn: cả khẩu phần, mục yêu thích, bữa ăn đã lưu, công thức, thực phẩm bổ sung, cân nặng và mục tiêu. Không gồm tài khoản hay cài đặt.',
   'pair.row': 'Liên kết openGym',
   'pair.rowSub': 'Dùng mã thay vì sao chép token',
   'pair.steps': 'Trong openGym, mở Cài đặt, Tích hợp, Ứng dụng anh em, openNutrition. Nhập địa chỉ này và mã.',

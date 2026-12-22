@@ -705,6 +705,8 @@ const de: Record<MessageKey, string> = {
   'settings.scopeDiaryReadSub': 'Für einen KI-Assistenten über MCP (Adresse /api/mcp): deine Einträge, Ziele und die Lebensmittelsuche.',
   'settings.scopeDiaryWrite': 'Assistent: Essen eintragen',
   'settings.scopeDiaryWriteSub': 'Für einen KI-Assistenten über MCP: Lebensmittel ins Tagebuch eintragen, Einträge ändern und löschen.',
+  'settings.scopeAssistant': 'Assistent: alles im Tagebuch',
+  'settings.scopeAssistantSub': 'Für deinen eigenen KI-Assistenten: auch Portionen, Favoriten, gespeicherte Mahlzeiten, Rezepte, Supplemente, Gewicht und Ziele. Nicht dein Konto oder seine Einstellungen.',
   'pair.row': 'openGym verbinden',
   'pair.rowSub': 'Ein Code statt Token kopieren',
   'pair.localOnly': 'Braucht openNutrition auf deinem eigenen Server: openGym erreicht keine App, die nur auf diesem Handy läuft.',

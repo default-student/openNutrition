@@ -7,7 +7,7 @@ import { localName } from '@/i18n/locales'
 import type { NutrientMap } from '@/lib/nutrients/registry'
 import { ConversionError } from '@/lib/nutrients/units'
 import { HttpError } from '@/server/http'
-import type { User } from '@/server/session'
+import { ASSISTANT_SCOPE, type User } from '@/server/session'
 import { dayTargetsResolver } from '../account/dayTargets'
 import { targetHistory, targetsOn } from '../account/service'
 import { addEntry, deleteEntry, DRINKS_SLOT, getDay, recentFoods, updateEntry, type DiaryEntry } from '../diary/service'
@@ -18,6 +18,8 @@ import { isTimeZone, localNow } from '../push/service'
 export interface ToolCtx {
   db: Db
   user: User
+  /** the caller's own `Authorization` header, for the `api` tool: it calls the app's routes as that token */
+  authorization?: string
 }
 
 interface Tool {
@@ -105,6 +107,84 @@ async function dayView({ db, user }: ToolCtx, date: string) {
 async function afterWrite(ctx: ToolCtx, entry: DiaryEntry) {
   const day = await dayView(ctx, entry.date)
   return { logged: entryView(entry), date: entry.date, day_total: day.total, ...(day.left ? { day_left: day.left } : {}) }
+}
+
+
+/**
+ * What the `api` tool can reach, told to the assistant on request. Kept short on purpose: the
+ * routes answer a wrong body with the fields they expect, so the assistant can correct itself.
+ */
+export const API_GUIDE = `openNutrition's own API, for what the other tools do not cover. Call it with the api tool:
+method, path (starts with /api/v1/), query (object) and body (object). Dates are YYYY-MM-DD, ids are UUIDs.
+A wrong body answers 400 with the fields that are wrong. Only the paths below are open to you.
+
+SUPPLEMENTS
+- GET /api/v1/stack?date=  the person's own supplements (their "stack") with schedule and what was taken that day
+- GET /api/v1/supplements?q=creatine  search the supplement catalogue (items[].id)
+- POST /api/v1/intakes {supplementId, servings, date, notes?}  log a dose (servings: 1 = one serving of the label)
+- GET /api/v1/intakes?from=&to=  doses taken; DELETE /api/v1/intakes/{id}
+- POST /api/v1/stack {supplementId, schedule?: {times: ["08:00"], days: [0..6], servings}, favourite?}  add to the stack
+- PATCH /api/v1/stack/{id} {schedule?, active?, notes?}; DELETE /api/v1/stack/{id}
+- POST /api/v1/supplements {name, brand?, category, form, servingQuantity, servingUnit, ingredients: [{name, amount, unit, amountBasis: "nutrient"|"compound"|"ingredient"}]}  a product of their own
+  category: creatine|protein|preworkout|electrolyte|vitamin|mineral|multivitamin|omega3|other; form: powder|capsule|tablet|softgel|liquid|gummy|other
+  To log "creatine, magnesium, omega 3, vitamin D": read the stack first; what is in it is what they take. Otherwise search.
+
+PORTIONS OF A FOOD
+- GET /api/v1/me/servings  all of the person's own portions (each with its foodId)
+- POST /api/v1/me/servings {foodId, label, quantity, unit: "g"|"ml"}  "my slice is 25 g"; then log_food takes unit "serving:<its id>"
+- DELETE /api/v1/me/servings/{id}
+- GET /api/v1/foods/{id}  one food in full (all nutrients, portions)
+- POST /api/v1/foods {name, brand?, basisUnit: "g"|"ml", nutrients: {energy, protein, carbohydrate, fat, ...} per 100, servings: [{label, quantity, unit}]}  a food of their own
+
+FAVOURITES AND MEALS
+- GET /api/v1/favourites; PUT or DELETE /api/v1/favourites/{foodId}
+- GET /api/v1/foods/frequent, GET /api/v1/foods/recent
+- GET /api/v1/saved-meals; POST /api/v1/saved-meals/{id}/log {date, mealSlot}  log a saved meal in one go
+- POST /api/v1/diary/copy {fromDate, toDate, fromMeal?, toMeal?}  repeat a meal or a whole day
+- PUT /api/v1/diary/{date}/note {text}
+- GET /api/v1/recipes, GET /api/v1/recipes/{id}
+
+BODY AND TARGETS
+- GET /api/v1/body-weights?from=&to=; POST /api/v1/body-weights {date, weightKg}; DELETE /api/v1/body-weights/{id}
+- GET /api/v1/measurements?from=&to=; POST /api/v1/measurements {date, kind, value}
+- GET /api/v1/me/targets?date=; PUT /api/v1/me/targets {effectiveFrom, targets: {energy, protein, carbohydrate, fat, fibre}}
+  Change targets only when the person asks for exactly that.
+
+READ ONLY
+- GET /api/v1/me  profile and settings (meal names, units, time zone)
+- GET /api/v1/analytics/history?from=&to=  each day's totals against its targets
+- GET /api/v1/analytics/nutrients?from=&to=  micronutrients over a range
+- GET /api/v1/integration/opengym/training?from=&to=  training days and sessions from openGym, when linked
+
+Closed to you: the account (sign-in, password, tokens, settings), exports and imports, admin, photo analysis.`
+
+const API_MAX_ANSWER = 24_000
+/** The app's own address, from inside the server: the api tool calls it like any other client. */
+const selfOrigin = () => `http://127.0.0.1:${process.env.PORT ?? 3000}`
+
+async function callApi(ctx: ToolCtx, a: { method: string; path: string; query?: Record<string, string | number | boolean>; body?: unknown }) {
+  if (!ctx.authorization) throw new HttpError(400, 'no_token', 'This call carries no token')
+  const url = new URL(selfOrigin() + a.path)
+  // the path is what was asked for, nothing a URL parser made of it
+  if (url.pathname !== a.path) throw new HttpError(400, 'bad_path', 'Give the plain path, without query, dots or encoded characters')
+  for (const [k, v] of Object.entries(a.query ?? {})) url.searchParams.set(k, String(v))
+  const res = await fetch(url, {
+    method: a.method,
+    headers: { authorization: ctx.authorization, ...(a.body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: a.body === undefined ? undefined : JSON.stringify(a.body),
+    redirect: 'manual',
+    signal: AbortSignal.timeout(30_000),
+  })
+  const text = await res.text()
+  let data: unknown = text
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    // not JSON (a file, a redirect): the text as it is
+  }
+  const out = { status: res.status, body: data }
+  const size = JSON.stringify(out).length
+  return size > API_MAX_ANSWER ? { status: res.status, truncated: true, note: `The answer has ${size} characters, too many to return. Ask for less: a shorter date range, a smaller pageSize, one item by id.`, body: JSON.stringify(data).slice(0, API_MAX_ANSWER) } : out
 }
 
 export const TOOLS: Tool[] = [
@@ -262,7 +342,49 @@ export const TOOLS: Tool[] = [
       return { deleted: a.entry_id }
     },
   },
+  {
+    name: 'api_guide',
+    scope: ASSISTANT_SCOPE,
+    title: 'What else the app can do',
+    description: 'The list of openNutrition routes the api tool can call, for everything the other tools do not cover: supplements, a person\'s own portions of a food, favourites, saved meals, body weight, targets, statistics. Read it once before the first api call.',
+    readOnly: true,
+    input: () => ({ type: 'object', properties: {} }),
+    args: () => z.object({}),
+    run: async () => API_GUIDE,
+  },
+  {
+    name: 'api',
+    scope: ASSISTANT_SCOPE,
+    title: 'Call the app',
+    description:
+      'Call one of openNutrition\'s own routes as the person (see api_guide for the routes and their bodies). Use it for supplements, portions, favourites, saved meals, body weight and targets. For looking at a day and logging food, the tools made for that (get_day, log_food, log_custom) are shorter and safer. Answers the HTTP status and the JSON body; a 400 names the fields that are wrong, a 403 means the route is closed to an assistant.',
+    readOnly: false,
+    destructive: true,
+    input: () => ({
+      type: 'object',
+      required: ['method', 'path'],
+      properties: {
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
+        path: { type: 'string', description: 'The route, e.g. /api/v1/intakes. No query string in it.' },
+        query: { type: 'object', description: 'Query parameters, e.g. {"date": "2026-12-22"}.', additionalProperties: { type: ['string', 'number', 'boolean'] } },
+        body: { type: 'object', description: 'JSON body for POST, PUT and PATCH.' },
+      },
+    }),
+    args: () =>
+      z.object({
+        method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
+        path: z.string().max(300).regex(/^\/api\/v1\/[A-Za-z0-9_\-/:.]+$/, 'A path under /api/v1/, without a query string'),
+        query: z.record(z.string(), z.union([z.string().max(300), z.number(), z.boolean()])).optional(),
+        body: z.record(z.string(), z.unknown()).optional(),
+      }),
+    run: (ctx, a: { method: string; path: string; query?: Record<string, string | number | boolean>; body?: Record<string, unknown> }) => callApi(ctx, a),
+  },
 ]
+
+/** The tools a token may use. The assistant's scope carries the diary tools with it. */
+export function toolsFor(scopes: string[]): Tool[] {
+  return TOOLS.filter((t) => scopes.includes(t.scope) || scopes.includes(ASSISTANT_SCOPE))
+}
 
 /** What the assistant is told once, when it connects. */
 export const INSTRUCTIONS = [
@@ -271,7 +393,8 @@ export const INSTRUCTIONS = [
   'Ask before you log when something that changes the numbers is missing: how much (grams, pieces, a portion size), which variant (whole or skimmed, with or without oil, sauce, a drink with it), or which meal when neither the words nor the time of day say it. One short question with the missing points is enough; do not ask about what a sensible default covers.',
   'Never guess silently: when you had to assume an amount or work out the numbers yourself, set estimated and say in your answer what you assumed.',
   'A day is today unless the person names another. After logging, tell them briefly what went in and what is left of the day\'s targets (the answer of each log tool has both).',
-  'A tool that is missing was not granted: the person chooses in openNutrition\'s settings whether a token may read, or read and write.',
+  'Supplements, a portion of their own ("my slice is 25 g"), favourites, saved meals, body weight and targets go through the api tool; read api_guide first. Take the supplements they name from their stack.',
+  'A tool that is missing was not granted: the person chooses in openNutrition\'s settings what a token may do.',
 ].join('\n')
 
 /** A tool's failure in words the assistant can act on, or null for what is not the caller's fault. */

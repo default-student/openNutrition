@@ -705,6 +705,8 @@ const it: Record<MessageKey, string> = {
   'settings.scopeDiaryReadSub': 'Per un assistente IA tramite MCP (indirizzo /api/mcp): le tue voci, i tuoi obiettivi e la ricerca di alimenti.',
   'settings.scopeDiaryWrite': 'Assistente: registrare alimenti',
   'settings.scopeDiaryWriteSub': 'Per un assistente IA tramite MCP: aggiungere alimenti al diario, modificare ed eliminare voci.',
+  'settings.scopeAssistant': 'Assistente: tutto il diario',
+  'settings.scopeAssistantSub': 'Per il tuo assistente IA: anche porzioni, preferiti, pasti salvati, ricette, integratori, peso e obiettivi. Non il tuo account né le sue impostazioni.',
   'pair.row': 'Collega openGym',
   'pair.rowSub': 'Un codice invece di copiare un token',
   'pair.localOnly': "Serve openNutrition sul tuo server: openGym non può raggiungere un'app che gira solo su questo telefono.",

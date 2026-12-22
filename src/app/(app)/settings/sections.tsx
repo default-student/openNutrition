@@ -983,12 +983,13 @@ const EXPORTS: { path: string; title: MessageKey; tint: string }[] = [
 ]
 
 /** What a personal token may do, as the server allows it (SELF_GRANTABLE_SCOPES). Daily totals is the default. */
-type TokenScope = 'summary:read' | 'coach:read' | 'diary:read' | 'diary:write'
+type TokenScope = 'summary:read' | 'coach:read' | 'diary:read' | 'diary:write' | 'app:assistant'
 const TOKEN_SCOPES: { scope: TokenScope; title: MessageKey; sub: MessageKey }[] = [
   { scope: 'summary:read', title: 'settings.scopeSummary', sub: 'settings.scopeSummarySub' },
   { scope: 'coach:read', title: 'settings.scopeCoach', sub: 'settings.scopeCoachSub' },
   { scope: 'diary:read', title: 'settings.scopeDiaryRead', sub: 'settings.scopeDiaryReadSub' },
   { scope: 'diary:write', title: 'settings.scopeDiaryWrite', sub: 'settings.scopeDiaryWriteSub' },
+  { scope: 'app:assistant', title: 'settings.scopeAssistant', sub: 'settings.scopeAssistantSub' },
 ]
 
 function DataPage() {

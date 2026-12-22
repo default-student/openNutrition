@@ -11,7 +11,9 @@ who has no token for it.
 ## Connect
 
 1. **Settings → Data → API tokens → New token.** Switch on **Assistant: read diary** and, to let
-   it log, **Assistant: log food**. Copy the token; it is shown once.
+   it log, **Assistant: log food**. For your own assistant that should do everything around the
+   diary, switch on **Assistant: everything in the diary** instead (it includes the other two).
+   Copy the token; it is shown once.
 2. Give the assistant the address and the header `Authorization: Bearer on_…`. For Claude Code:
 
 ```bash
@@ -39,8 +41,21 @@ Revoke the token in the same place to end the connection.
 | `update_entry` | log | Another amount, meal, day or note for an entry |
 | `delete_entry` | log | Remove an entry |
 
-A token without "log food" is not even shown the last four. The tools reach the diary only:
-not the account, the settings, body weight, supplements or photos.
+| `api_guide` | everything | The routes `api` can call and their bodies |
+| `api` | everything | Any of the app's own routes around the diary: supplements, your own portions of a food, favourites, saved meals, recipes, body weight, measurements, targets, statistics |
+
+A token is only shown the tools it may use. With **read** and **log** the tools reach the diary
+only. **Everything in the diary** (`app:assistant`) adds `api`: instead of one tool per feature,
+the assistant calls the same routes the app's screens use, as you, through
+`POST /api/mcp`. The same token also works on those routes directly (`Authorization: Bearer on_…`),
+for a script of your own.
+
+What that scope reaches is a fixed list in `src/server/session.ts` (`assistantMayCall`): the diary,
+foods, favourites, saved meals, recipes, supplements and the stack, intakes, body weight,
+measurements, barcode lookups, your portions and targets, and read-only the profile, statistics
+and openGym training. Everything else answers 403, and a route added later stays closed until it
+is put on the list: sign-in, password, passkeys, sessions, tokens, settings, export, imports,
+admin, push, the links to other apps and the photo analysis.
 
 ## What it is
 

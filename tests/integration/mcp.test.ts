@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { call, freshDb, signUp } from '../helpers'
 import { POST as mcp, GET as mcpGet } from '@/app/api/mcp/route'
 import { POST as createToken } from '@/app/api/v1/me/tokens/route'
@@ -112,5 +112,66 @@ describe('MCP endpoint', () => {
     const e = await call(add, 'POST', '/x', { cookie: bob.cookie, body: { date: '2026-10-15', mealSlot: 'lunch', custom: { name: 'Bob', nutrients: { energy: 500 } }, amount: 1, unit: 'serving', sourceKind: 'custom' } })
     expect((await tool(write, 'delete_entry', { entry_id: e.json.entry.id })).error).toContain('not found')
     expect((await tool(write, 'update_entry', { entry_id: e.json.entry.id, amount: 2 })).error).toContain('not found')
+  })
+})
+
+describe('the assistant scope and the api tool', () => {
+  let full: Record<string, string>
+  beforeAll(async () => {
+    full = await token(['app:assistant'])
+  })
+
+  it('carries the diary tools and adds api and api_guide', async () => {
+    const names = (await rpc(full, 'tools/list')).json.result.tools.map((t: { name: string }) => t.name)
+    expect(names).toEqual(['get_day', 'search_foods', 'recent_foods', 'log_food', 'log_custom', 'update_entry', 'delete_entry', 'api_guide', 'api'])
+    // a diary token has neither
+    expect((await tool(write, 'api', { method: 'GET', path: '/api/v1/favourites' })).rpcError.code).toBe(-32602)
+    const guide = (await rpc(full, 'tools/call', { name: 'api_guide', arguments: {} })).json.result.content[0].text
+    expect(guide).toContain('POST /api/v1/intakes')
+  })
+
+  it('opens the diary routes to such a token and nothing of the account', async () => {
+    const { PUT: fav } = await import('@/app/api/v1/favourites/[foodId]/route')
+    const { GET: favs } = await import('@/app/api/v1/favourites/route')
+    const { POST: serving } = await import('@/app/api/v1/me/servings/route')
+    const { GET: me, PATCH: patchMe } = await import('@/app/api/v1/me/route')
+    const { GET: exportAll } = await import('@/app/api/v1/me/export/route')
+    const { POST: password } = await import('@/app/api/v1/me/password/route')
+    expect((await call(fav, 'PUT', `/api/v1/favourites/${foodId}`, { headers: full, params: { foodId } })).status).toBeLessThan(300)
+    expect((await call(favs, 'GET', '/api/v1/favourites', { headers: full })).json.items).toHaveLength(1)
+    const s = await call(serving, 'POST', '/api/v1/me/servings', { headers: full, body: { foodId, label: '1 Schale', quantity: 120, unit: 'g' } })
+    expect(s.status).toBe(201)
+    expect((await tool(full, 'log_food', { food_id: foodId, amount: 1, unit: `serving:${s.json.serving.id}`, meal: 'lunch', date: '2026-10-20' })).logged).toMatchObject({ equals: '120 g', kcal: 444 })
+    // reading the profile is fine, changing it is not, and the account is closed
+    expect((await call(me, 'GET', '/api/v1/me', { headers: full })).status).toBe(200)
+    expect((await call(patchMe, 'PATCH', '/api/v1/me', { headers: full, body: { displayName: 'x' } })).status).toBe(403)
+    expect((await call(createToken, 'POST', '/api/v1/me/tokens', { headers: full, body: { name: 'more', scopes: ['app:assistant'] } })).status).toBe(403)
+    expect((await call(exportAll as never, 'GET', '/api/v1/me/export', { headers: full })).status).toBe(403)
+    expect((await call(password as never, 'POST', '/api/v1/me/password', { headers: full, body: { current: 'a', next: 'b'.repeat(12) } })).status).toBe(403)
+    // a path dressed up as an allowed one is not allowed
+    expect((await call(patchMe, 'PATCH', '/api/v1/diary/../me', { headers: full, body: { displayName: 'x' } })).status).toBe(403)
+    // and the other tokens still reach none of this
+    expect((await call(favs, 'GET', '/api/v1/favourites', { headers: write })).status).toBe(403)
+  })
+
+  it('the api tool calls the app with the caller\'s token and hands the answer back', async () => {
+    const seen: { url: string; init: RequestInit }[] = []
+    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+      seen.push({ url: String(url), init })
+      return new Response(JSON.stringify({ items: [1, 2] }), { status: 200 })
+    })
+    try {
+      const r = await tool(full, 'api', { method: 'GET', path: '/api/v1/intakes', query: { from: '2026-10-01', to: '2026-10-02' } })
+      expect(r).toEqual({ status: 200, body: { items: [1, 2] } })
+      expect(seen[0].url).toBe('http://127.0.0.1:3000/api/v1/intakes?from=2026-10-01&to=2026-10-02')
+      expect((seen[0].init.headers as Record<string, string>).authorization).toBe(full.authorization)
+      await tool(full, 'api', { method: 'POST', path: '/api/v1/intakes', body: { supplementId: 'x', servings: 1, date: '2026-10-01' } })
+      expect(seen[1].init.body).toBe('{"supplementId":"x","servings":1,"date":"2026-10-01"}')
+      // nothing but a plain path under /api/v1/ leaves the server
+      for (const path of ['/api/v1/../admin', 'http://example.org/api/v1/x', '/api/v1/intakes?x=1', '/api/v2/x', '/api/v1/a%2e%2e/b']) expect((await tool(full, 'api', { method: 'GET', path })).error).toBeTruthy()
+      expect(seen).toHaveLength(2)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

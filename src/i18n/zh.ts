@@ -708,6 +708,8 @@ const zh: Record<MessageKey, string> = {
   'settings.scopeDiaryReadSub': '供 AI 助手通过 MCP 使用（地址 /api/mcp）：你的记录、目标和食物搜索。',
   'settings.scopeDiaryWrite': '助手：记录食物',
   'settings.scopeDiaryWriteSub': '供 AI 助手通过 MCP 使用：向日记添加食物，修改和删除记录。',
+  'settings.scopeAssistant': '助手：日记中的一切',
+  'settings.scopeAssistantSub': '供你自己的 AI 助手使用：还包括份量、收藏、已保存的餐食、食谱、补剂、体重和目标。不包括你的账户及其设置。',
   'pair.row': '连接 openGym',
   'pair.rowSub': '用验证码代替复制令牌',
   'pair.localOnly': '需要 openNutrition 运行在你自己的服务器上：openGym 无法访问只在这台手机上运行的应用。',
