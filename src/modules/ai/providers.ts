@@ -187,26 +187,36 @@ function authHeaders(c: AiConfig): Record<string, string> {
   return /anthropic\.com/.test(c.baseUrl) ? { authorization: `Bearer ${c.apiKey}`, 'x-api-key': c.apiKey, 'anthropic-version': '2023-06-01' } : { authorization: `Bearer ${c.apiKey}` }
 }
 
+/** Models (address and name) that refused temperature 0; a provider is made anew for every photo. */
+const defaultTemperatureOnly = new Set<string>()
+
 function openaiCompatible(c: AiConfig): VisionProvider {
   const base = c.baseUrl.replace(/\/$/, '')
   const headers = authHeaders(c)
+  // temperature 0: the same answer for the same photo, where the model allows it
+  const key = `${base}|${c.model}`
   return {
     id: 'openai-compatible',
     model: c.model,
     thirdParty: c.thirdParty,
     async analyze(img, signal, locale = 'en', task) {
       if (!base || !c.model) throw new AiProviderError('unavailable', 'The provider address and model must be set')
-      const r = await post(
-        `${base}/chat/completions`,
-        {
-          model: c.model,
-          temperature: 0,
-          response_format: { type: 'json_object' },
-          messages: [{ role: 'user', content: [{ type: 'text', text: (task?.prompt ?? promptFor(locale)) + '\n\nJSON schema:\n' + JSON.stringify(task?.schema ?? analysisJsonSchema) }, ...(img ? [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${img}` } }] : [])] }],
-        },
-        signal,
-        headers,
-      )
+      const body = {
+        model: c.model,
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: [{ type: 'text', text: (task?.prompt ?? promptFor(locale)) + '\n\nJSON schema:\n' + JSON.stringify(task?.schema ?? analysisJsonSchema) }, ...(img ? [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${img}` } }] : [])] }],
+      }
+      let r: Record<string, unknown>
+      try {
+        r = await post(`${base}/chat/completions`, defaultTemperatureOnly.has(key) ? body : { ...body, temperature: 0 }, signal, headers)
+      } catch (e) {
+        // Some models only take their own default temperature (OpenAI's GPT-5 family answers 400
+        // "'temperature' does not support 0 with this model"): ask again without it, and leave it
+        // out for this model from then on.
+        if (defaultTemperatureOnly.has(key) || !(e instanceof AiProviderError) || !/temperature/i.test(e.message)) throw e
+        defaultTemperatureOnly.add(key)
+        r = await post(`${base}/chat/completions`, body, signal, headers)
+      }
       const choice = (r.choices as { message?: { content?: string } }[] | undefined)?.[0]
       if (!choice?.message?.content) throw new AiProviderError('bad_response', 'The provider returned no message')
       return choice.message.content
