@@ -43,7 +43,9 @@ android {
         // which lives outside the repository (docs/APP_STORES.md, "Android").
         release {
             // where the sideloaded APK looks for a newer build of itself (Updates.java)
-            buildConfigField "String", "UPDATE_BASE", '"https://opennutrition.ch/app/"'
+            // -PupdateBase=… for a build with another signing key (a fork), which upstream's
+            // builds cannot update
+            buildConfigField "String", "UPDATE_BASE", "\"${project.findProperty('updateBase') ?: 'https://opennutrition.ch/app/'}\""
             // RemoteBridge reaches private members of Capacitor by name: keep this off, or
             // keep those names, before turning code shrinking on.
             minifyEnabled false

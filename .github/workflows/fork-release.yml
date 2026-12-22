@@ -1,0 +1,208 @@
+name: Fork release
+
+# The only workflow of this fork. Every two days (or by hand, on main) it looks for a newer stable
+# upstream release, merges it into main, and builds what the fork runs on:
+#   ghcr.io/default-student/opennutrition        the server (Dockerfile target "app")
+#   ghcr.io/default-student/opennutrition-tools  seeding, imports and migrations (target "tools")
+#   openNutrition-LH-<version>.apk               the signed Android app, on the release lh-v<version>
+# A version is built once: while its release has an APK, nothing is built again, unless the
+# workflow is started by hand with "force".
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build again, although this version's release already has an APK
+        type: boolean
+        default: false
+  schedule:
+    # Every two days, staggered with the other forks, never on the full hour.
+    - cron: '23 3 1-31/2 * *'
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.repository == 'default-student/openNutrition' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      build: ${{ steps.push.outputs.build || steps.resolve.outputs.build }}
+      source_sha: ${{ steps.push.outputs.source_sha || steps.resolve.outputs.source_sha }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Resolve newest stable upstream release
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ inputs.force && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/DuarteSantos8/openNutrition.git
+          python3 scripts/fork-release.py resolve
+      - name: Merge upstream source and push main
+        id: push
+        if: steps.resolve.outputs.merge_tag != ''
+        env:
+          EXPECTED_VERSION: ${{ steps.resolve.outputs.version }}
+          MERGE_TAG: ${{ steps.resolve.outputs.merge_tag }}
+          UPSTREAM_SHA: ${{ steps.resolve.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          MARKER="sync-conflict/$MERGE_TAG"
+          if git ls-remote --exit-code --heads origin "refs/heads/$MARKER" >/dev/null; then
+            echo "::warning::Upstream $MERGE_TAG has a known merge conflict (branch $MARKER). Resolve it by hand; skipping merge and build."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          PRE_MERGE_SHA="$(git rev-parse HEAD)"
+          git merge --no-commit --no-ff "$UPSTREAM_SHA" || true
+          git rev-parse -q --verify MERGE_HEAD >/dev/null || { echo '::error::Upstream merge did not start; main was not pushed.'; exit 1; }
+          # The fork owns .github/workflows/: drop every upstream change there, including
+          # new files and modify/delete conflicts, and keep the exact pre-merge tree.
+          git rm -r -q -f --cached --ignore-unmatch -- .github/workflows
+          rm -rf .github/workflows
+          git checkout "$PRE_MERGE_SHA" -- .github/workflows
+          if [ -n "$(git ls-files -u)" ]; then
+            git ls-files -u | cut -f2 | sort -u
+            git merge --abort
+            git push origin "$PRE_MERGE_SHA:refs/heads/$MARKER"
+            echo "::error::Upstream $MERGE_TAG conflicts outside .github/workflows/. Marker branch $MARKER created; later runs skip this version. Fix by hand: git fetch upstream tag $MERGE_TAG && git merge --no-commit --no-ff $MERGE_TAG, resolve, then git checkout $PRE_MERGE_SHA -- .github/workflows (and git rm upstream-only workflow files), commit, push main, delete the marker branch and run the workflow manually."
+            exit 1
+          fi
+          git commit --no-edit
+          python3 -c 'import json, os; assert json.load(open("package.json"))["version"] == os.environ["EXPECTED_VERSION"], "Merged version differs from selected release"'
+          git push origin HEAD:main
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - image: opennutrition
+            target: app
+          - image: opennutrition-tools
+            target: tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.source_sha }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # amd64 only: the home server is the one machine these images run on
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/default-student/${{ matrix.image }}:${{ needs.resolve.outputs.version }}
+            ghcr.io/default-student/${{ matrix.image }}:latest
+          labels: |
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.source=https://github.com/default-student/openNutrition
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.source_sha }}
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  apk:
+    needs: [resolve, images]
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.source_sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: mobile
+      # The app for a server of one's own: the shell without the on-phone app ("Use on this phone
+      # only"), which this fork does not use.
+      - name: Build the shell and sync it into the Android project
+        run: node scripts/build-shell.mjs && npx cap sync android
+        working-directory: mobile
+      # The updater of the fork's APK must never offer upstream's build (another signing key): it
+      # asks an address of the fork, which answers nothing until the fork publishes a version.json.
+      - name: Build the fork APK
+        run: ./gradlew --no-daemon assembleSideloadRelease -PupdateBase=https://raw.githubusercontent.com/default-student/openNutrition/fork-updates/app/
+        working-directory: mobile/android
+      - name: Sign and verify the APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_B64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          APK="$RUNNER_TEMP/openNutrition-LH-$VERSION.apk"
+          UNSIGNED="mobile/android/app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk"
+          BT="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          "$BT/zipalign" -f -p 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.jks" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out "$APK" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs "$APK"
+          (cd "$RUNNER_TEMP" && sha256sum "$(basename "$APK")" > "$APK.sha256")
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/aligned.apk"
+      - name: Publish the APK on the fork release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          TAG="lh-v$VERSION"
+          NOTES="openNutrition fork: the signed Android APK (server mode, with the home screen widget). Server images: ghcr.io/default-student/opennutrition:$VERSION and opennutrition-tools:$VERSION.
+
+          Source commit: $SOURCE_SHA"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" "$APK_PATH.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK_PATH" "$APK_PATH.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$SOURCE_SHA" \
+              --title "openNutrition LH $VERSION" \
+              --notes "$NOTES" \
+              --latest
+          fi
