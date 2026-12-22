@@ -1,3 +1,27 @@
+> [!NOTE]
+> **This is a personal fork** of [DuarteSantos8/openNutrition](https://github.com/DuarteSantos8/openNutrition),
+> kept for one self-hosted server. It follows the original's stable releases and adds a few things on top.
+> For the project itself, its downloads, documentation and support, go to the original.
+>
+> **What is different here**
+>
+> | Change | Where |
+> |---|---|
+> | **MCP for AI assistants**: `POST /api/mcp` lets an assistant (Claude Code and others) read the diary and log food you describe, with two new token scopes (`diary:read`, `diary:write`) | [docs/MCP.md](docs/MCP.md) |
+> | **Android: share a photo from the gallery** to the app; it opens the photo page and reads the meal from it | `OnSharePlugin.java` |
+> | **Android: home screen widget** with Search, Scan and Photo | `QuickAddWidget.java` |
+> | **Open Food Facts**: 15 product reads and 10 searches a minute as its API asks (the original allows 100), both adjustable, and an optional account (`OFF_USER`, `OFF_PASSWORD`) | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
+> | **OpenAI-compatible AI**: asks again without `temperature` when a model refuses `temperature: 0` | `src/modules/ai/providers.ts` |
+> | **One workflow instead of the original's**: every two days it merges the newest upstream release into `main`, then builds the images and a signed APK. No CI, CLA or iOS workflow runs here | `.github/workflows/fork-release.yml` |
+>
+> **What it publishes**
+>
+> - Images: `ghcr.io/default-student/opennutrition` and `ghcr.io/default-student/opennutrition-tools` (amd64 only, tagged with the version and `latest`).
+> - Android APK: [Releases](https://github.com/default-student/openNutrition/releases), tagged `lh-v<version>`. It has the original's package name but another signing key, so it cannot be installed over the original app (remove that one first), and it does not update itself from inside the app.
+> - No iPhone build, no Play Store build, no website.
+>
+> Same licence as the original (AGPL-3.0-or-later). Nothing here is endorsed by the original's author; the badges and download buttons below are the original's.
+
 <div align="center">
 
 <p>
