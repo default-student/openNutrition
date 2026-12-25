@@ -1,0 +1,10 @@
+{
+  "android": {
+    "version": "0.3.3-lh.6",
+    "build": 1006,
+    "url": "https://raw.githubusercontent.com/default-student/openNutrition/fork-updates/app/openNutrition-LH-0.3.3-lh.6.apk",
+    "sha256": "9e9b72ae9d38038966bb35768cbe5519217bbcc05ac714e5210a18fee8592a41",
+    "size": 11008695,
+    "minSdk": 24
+  }
+}
