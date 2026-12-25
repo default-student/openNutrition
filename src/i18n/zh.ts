@@ -1697,6 +1697,7 @@ const zh: Record<MessageKey, string> = {
   'describe.pasteHint': '问过 AI 了？把它的回答粘贴到这里。',
   'describe.copyPrompt': '复制提示词',
   'describe.promptCopied': '提示词已复制。粘贴到你的 AI 聊天中，描述你的餐食，然后把回答粘贴到这里。',
+  'review.aiEstimate': "AI 估算",
   'day.copyText': '将这一天复制为文本',
   'day.copied': '已复制这一天。可粘贴到任意 AI 聊天中。',
   'common.copyFailed': '此处无法复制。',

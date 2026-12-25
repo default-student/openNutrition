@@ -120,7 +120,7 @@ test('5. photograph a meal and confirm the AI estimate', async () => {
   await page.goBack()
   await page.getByTestId('photo-input').setInputFiles({ name: 'meal.jpg', mimeType: 'image/jpeg', buffer: jpeg })
   const banana = page.getByRole('region', { name: 'banana' })
-  await banana.getByLabel('grams (estimate)').fill('130')
+  await banana.getByLabel('Amount', { exact: true }).fill('130')
   await page.getByRole('button', { name: /Save 2 items/ }).click()
   await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible()
   const lunch = page.locator('section[aria-label="Lunch"]')

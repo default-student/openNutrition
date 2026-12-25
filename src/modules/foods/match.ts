@@ -13,14 +13,20 @@ const EATEN_COOKED = /\b(rice|reis|pasta|spaghetti|noodles?|nudeln|teigwaren|qui
 const SAYS_RAW = /\b(raw|dry|dried|uncooked|roh|trocken|ungekocht)\b/i
 
 /** `plate`: the line describes food as eaten (describe your meal), not a recipe ingredient. */
-export async function matchLine(db: Db, userId: string, line: string, opts: { plate?: boolean; locale?: string } = {}) {
+export async function matchLine(db: Db, userId: string, line: string, opts: { plate?: boolean; locale?: string; alternatives?: number } = {}) {
   const p = parseIngredientLine(line)
   // one Chinese character is a whole word (蛋, 饭, 茶); one Latin letter is not. The ranges are the
   // ones searchKey keeps, so a character it would fold away cannot trigger a one-character search.
-  const find = async (q: string) => (q.length >= 2 || /[々㐀-䶿一-鿿豈-﫿]/.test(q) ? (await searchFoods(db, userId, { q, page: 1, pageSize: 1, complete: false } as SearchInput, opts.locale)).items[0] : undefined)
+  const more = Math.max(0, opts.alternatives ?? 0)
+  const findAll = async (q: string) => (q.length >= 2 || /[々㐀-䶿一-鿿豈-﫿]/.test(q) ? (await searchFoods(db, userId, { q, page: 1, pageSize: 1 + more, complete: false } as SearchInput, opts.locale)).items : [])
   const cookedFirst = opts.plate && EATEN_COOKED.test(p.food) && !SAYS_RAW.test(line)
-  const found = (cookedFirst ? await find(`${p.food} cooked`) : undefined) ?? (await find(p.food))
+  const cooked = cookedFirst ? await findAll(`${p.food} cooked`) : []
+  // the plain search is only needed when the cooked one found nothing, or for the other choices
+  const plain = !cooked.length || more ? await findAll(p.food) : []
+  const found = cooked[0] ?? plain[0]
   const hit = found && reliable(found, p.food) ? found : undefined
+  // what else the same words find, for the person to choose from: the hit first
+  const matches = more ? [...new Map([...cooked, ...plain].filter((f) => reliable(f, p.food)).map((f) => [f.id, f])).values()].slice(0, 1 + more).map(foodDto) : undefined
   let amount: number | null = null
   let unit = 'g'
   if (hit && p.amount !== null) {
@@ -39,7 +45,7 @@ export async function matchLine(db: Db, userId: string, line: string, opts: { pl
     else if (!p.unit && piece && fits(`serving:${piece.id}`, p.amount)) [amount, unit] = [p.amount, `serving:${piece.id}`]
     else if (!p.unit && hit.basisUnit === 'serving' && hit.servings[0]) [amount, unit] = [p.amount, `serving:${hit.servings[0].id}`]
   }
-  return { line, query: p.food, food: hit ? foodDto(hit) : null, amount, unit }
+  return { line, query: p.food, food: hit ? foodDto(hit) : null, amount, unit, ...(matches ? { matches } : {}) }
 }
 
 const ONE_HAN = /^[々㐀-䶿一-鿿豈-﫿]$/

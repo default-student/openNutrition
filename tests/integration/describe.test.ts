@@ -74,6 +74,15 @@ describe('describe your meal', () => {
     expect(banana).toMatchObject({ food: { name: 'Bananas, ripe and slightly ripe, raw' }, amount: 1, unit: 'serving:p2' })
     expect(yogurt).toMatchObject({ food: { name: 'Yogurt, Greek, plain, nonfat' }, amount: 200, unit: 'g' })
     expect(rock.food).toBeNull()
+    expect(rock.matches).toEqual([])
+  })
+  it('offers the other foods the same words find, the chosen one first', async () => {
+    const r = await call(describeMeal, 'POST', '/x', { cookie: alice.cookie, body: { text: '200 g rice' } })
+    expect(r.status).toBe(200)
+    const [rice] = r.json.items
+    // on a plate rice is cooked; the dry one is still there to choose
+    expect(rice).toMatchObject({ food: { name: 'Rice, white, long-grain, cooked' }, amount: 200, unit: 'g' })
+    expect(rice.matches.map((m: { name: string }) => m.name)).toEqual(['Rice, white, long-grain, cooked', 'Rice, white, long-grain, raw'])
   })
   it('your own food comes before the catalogue, found by its everyday name too (#69)', async () => {
     const bob = await signUp('bob-tvorog')
@@ -122,7 +131,9 @@ describe('describe your meal', () => {
       expect(r.status).toBe(200)
       expect(r.json.ai).toBe(true)
       const [oats, bowl] = r.json.items
-      expect(oats).toMatchObject({ line: 'Oats', food: { name: 'Oats, rolled, dry' }, amount: 60, unit: 'g', estimate: { nutrients: { energy: 228 } } })
+      expect(oats).toMatchObject({ line: 'Oats', food: { name: 'Oats, rolled, dry' }, amount: 60, unit: 'g', grams: 60, estimate: { nutrients: { energy: 228 } } })
+      expect(oats.matches[0]).toMatchObject({ name: 'Oats, rolled, dry' })
+      expect(bowl.matches).toEqual([])
       expect(bowl).toMatchObject({ line: 'Smoothie bowl', food: null, estimate: { name: 'Smoothie bowl', grams: 350, nutrients: { energy: 310, protein: 6, carbohydrate: 58, fat: 5 } } })
     } finally {
       if (before === undefined) delete process.env.AI_PROVIDER

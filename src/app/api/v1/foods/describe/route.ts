@@ -24,6 +24,6 @@ export const POST = route(async (req) => {
     }
   }
   const items = []
-  for (const line of splitMeal(text, user.locale)) items.push({ ...(await matchLine(db, user.id, line, { plate: true, locale: user.locale })), estimate: null })
+  for (const line of splitMeal(text, user.locale)) items.push({ matches: [], ...(await matchLine(db, user.id, line, { plate: true, locale: user.locale, alternatives: 4 })), grams: null, confidence: null, estimate: null })
   return json({ items, ai: false, aiError })
 })

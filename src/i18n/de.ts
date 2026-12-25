@@ -1691,6 +1691,7 @@ const de: Record<MessageKey, string> = {
   'describe.pasteHint': "Schon eine KI gefragt? Füg ihre Antwort hier ein.",
   'describe.copyPrompt': "Prompt kopieren",
   'describe.promptCopied': "Prompt kopiert. Füg ihn in deinen KI-Chat ein, beschreib dein Essen und füg die Antwort hier ein.",
+  'review.aiEstimate': "KI-Schätzung",
   'day.copyText': "Diesen Tag als Text kopieren",
   'day.copied': "Tag kopiert. Füg ihn in einen beliebigen KI-Chat ein.",
   'common.copyFailed': "Kopieren ging hier nicht.",

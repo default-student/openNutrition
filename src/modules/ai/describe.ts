@@ -93,6 +93,11 @@ export interface DescribedItem {
   line: string
   query: string
   food: ReturnType<typeof foodDto> | null
+  /** the catalogue foods the person can choose from instead, the best first */
+  matches: ReturnType<typeof foodDto>[]
+  /** the weight the model worked out, for a food picked later */
+  grams: number | null
+  confidence: 'low' | 'medium' | 'high' | null
   amount: number | null
   unit: string
   /** the model's own numbers for the whole amount: used when the catalogue has no such food */
@@ -128,7 +133,8 @@ export async function describeWithAi(db: Db, user: User, text: string): Promise<
     if (nutrients.energy === undefined && nutrients.protein !== undefined && nutrients.carbohydrate !== undefined && nutrients.fat !== undefined) nutrients.energy = Math.round(nutrients.protein * 4 + nutrients.carbohydrate * 4 + nutrients.fat * 9)
     const label = f.label?.trim() || f.name
     const estimate = nutrients.energy !== undefined ? { name: label, grams: f.estimatedGrams, nutrients } : null
-    const [hit] = await matchCandidate(db, user.id, f)
+    const hits = await matchCandidate(db, user.id, f)
+    const [hit] = hits
     let amount: number | null = null
     let unit = 'g'
     if (hit && f.estimatedGrams) {
@@ -145,7 +151,7 @@ export async function describeWithAi(db: Db, user: User, text: string): Promise<
       }
     }
     // a catalogue food the model's amount cannot be applied to is of no use here: its estimate is
-    items.push({ line: label, query: f.name, food: hit && (amount !== null || !estimate) ? foodDto(hit) : null, amount, unit, estimate })
+    items.push({ line: label, query: f.name, food: hit && (amount !== null || !estimate) ? foodDto(hit) : null, matches: hits.map(foodDto), grams: f.estimatedGrams, confidence: f.confidence, amount, unit, estimate })
   }
   return items
 }

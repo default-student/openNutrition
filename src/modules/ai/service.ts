@@ -33,8 +33,12 @@ function matchDto(f: ReturnType<typeof foodDto>) {
     source: f.source,
     basisUnit: f.basisUnit,
     nutrients: f.nutrients,
+    density: f.density,
     servings: f.servings,
     defaultServingId: f.defaultServingId,
+    packageQuantity: f.packageQuantity,
+    packageUnit: f.packageUnit,
+    names: f.names,
     completeness: f.completeness,
   }
 }

@@ -1650,6 +1650,7 @@ const vi: Record<MessageKey, string> = {
   'describe.pasteHint': "Đã hỏi một AI? Dán câu trả lời vào đây.",
   'describe.copyPrompt': "Sao chép câu lệnh",
   'describe.promptCopied': "Đã sao chép câu lệnh. Dán vào chat AI, mô tả bữa ăn rồi dán câu trả lời vào đây.",
+  'review.aiEstimate': "Ước tính của AI",
   'day.copyText': "Sao chép ngày này dạng văn bản",
   'day.copied': "Đã sao chép ngày. Dán vào bất kỳ chat AI nào.",
   'common.copyFailed': "Không sao chép được ở đây.",

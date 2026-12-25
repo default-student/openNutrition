@@ -1688,6 +1688,7 @@ const zhHant: Record<MessageKey, string> = {
   'describe.pasteHint': '問過 AI 了嗎？把它的回答貼到這裡。',
   'describe.copyPrompt': '複製提示詞',
   'describe.promptCopied': '提示詞已複製。貼到你的 AI 對話裡，描述你的餐點，再把回答貼回這裡。',
+  'review.aiEstimate': "AI 估算",
   'day.copyText': '把這一天複製成文字',
   'day.copied': '已複製這一天，可以貼到任何 AI 對話裡。',
   'common.copyFailed': '這裡無法複製。',

@@ -1691,6 +1691,7 @@ const fr: Record<MessageKey, string> = {
   'describe.pasteHint': "Tu as demandé à une IA ? Colle sa réponse ici.",
   'describe.copyPrompt': "Copier un prompt",
   'describe.promptCopied': "Prompt copié. Colle-le dans ton chat IA, décris ton repas, puis colle la réponse ici.",
+  'review.aiEstimate': "Estimation de l'IA",
   'day.copyText': "Copier cette journée en texte",
   'day.copied': "Journée copiée. Colle-la dans n'importe quel chat IA.",
   'common.copyFailed': "Impossible de copier ici.",

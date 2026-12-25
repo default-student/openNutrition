@@ -1690,6 +1690,7 @@ const en = {
   'describe.pasteHint': "Asked an AI chat? Paste its answer here.",
   'describe.copyPrompt': "Copy a prompt",
   'describe.promptCopied': "Prompt copied. Paste it into your AI chat, add your meal, then paste the answer here.",
+  'review.aiEstimate': "AI estimate",
   'day.copyText': "Copy this day as text",
   'day.copied': "Day copied. Paste it into any AI chat.",
   'common.copyFailed': "Could not copy here.",
