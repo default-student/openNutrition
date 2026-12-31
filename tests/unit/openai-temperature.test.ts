@@ -24,6 +24,21 @@ describe('openai-compatible provider and temperature', () => {
     expect(bodies.map((b) => b.temperature)).toEqual([0, undefined, undefined])
   })
 
+  it('sends the correction and both photos in one request', async () => {
+    const fetch = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => ok())
+    vi.stubGlobal('fetch', fetch)
+    await visionProvider(cfg('vision'))!.analyze(['aGk=', 'b2s='], new AbortController().signal, 'de', {
+      kind: 'meal', prompt: 'Die Banane wog 130 g.', schema: {},
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const { messages } = JSON.parse(String(fetch.mock.calls[0][1]?.body))
+    expect(messages[0].content).toEqual([
+      { type: 'text', text: expect.stringContaining('Die Banane wog 130 g.') },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,aGk=' } },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,b2s=' } },
+    ])
+  })
+
   it('keeps temperature 0 for models that take it, and passes other errors on', async () => {
     const bodies: Record<string, unknown>[] = []
     vi.stubGlobal('fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {

@@ -14,38 +14,58 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.JSArray;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * A photo shared to the app from the gallery or any other app ("Share" → openNutrition): Android
- * starts MainActivity with ACTION_SEND and the image, MainActivity keeps it here and opens the
- * photo page, and that page asks for it once (src/app/(app)/photo/page.tsx).
+ * Photos shared to the app from the gallery or any other app ("Share" → openNutrition): Android
+ * starts MainActivity with ACTION_SEND (one picture) or ACTION_SEND_MULTIPLE (several, taken as
+ * photos of one meal), MainActivity keeps them here and opens the photo page, and that page asks
+ * for them once (src/app/(app)/photo/page.tsx).
  *
- * take(): { data, mime } with the picture as a JPEG in base64, at most 1600 px on its longer side
- * and turned the way it was taken, or {} when nothing is waiting. The picture is handed over once.
- * It is read only when the page asks, and nothing of it is kept on the phone.
+ * take(): { images: [{ data, mime }], total, data, mime } with each picture as a JPEG in base64, at most
+ * 1600 px on its longer side and turned the way it was taken, or {} when nothing is waiting.
+ * `data` and `mime` are the first picture, for a server whose page knows only one. At most
+ * MAX_IMAGES are taken, the rest of a larger share is left out. The pictures are handed over
+ * once. They are read only when the page asks, and nothing of them is kept on the phone.
  */
 @CapacitorPlugin(name = "OnShare")
 public class OnSharePlugin extends Plugin {
 
     private static final int MAX_SIDE = 1600;
 
-    /** The picture that was shared and not yet picked up by the page. */
-    private static Uri pending;
+    /** As many photos as one analysis takes (MAX_PHOTOS in src/modules/ai/schema.ts). */
+    private static final int MAX_IMAGES = 6;
+
+    /** The pictures that were shared and not yet picked up by the page. */
+    record SharedImages(List<Uri> uris, int total) {}
+    private static SharedImages pending;
 
     /**
-     * The image of a share intent, or null: one picture, sent to the app just now. Not the intent
-     * Android replays when the app comes back from the list of recent apps.
+     * The images of a share intent, or none: pictures sent to the app just now, one or several
+     * at once. Not the intent Android replays when the app comes back from the list of recent apps.
      */
-    static Uri imageOf(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return null;
-        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null;
+    static SharedImages imagesOf(Intent intent) {
+        List<Uri> images = new ArrayList<>();
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null;
+        boolean one = Intent.ACTION_SEND.equals(intent.getAction());
+        if (!one && !Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) return null;
         String type = intent.getType();
         if (type == null || !type.startsWith("image/")) return null;
-        Uri uri = Build.VERSION.SDK_INT >= 33 ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class) : legacyStream(intent);
-        // a picture another app hands over, never a file path into this app's own storage
-        return uri != null && "content".equals(uri.getScheme()) ? uri : null;
+        List<Uri> sent = new ArrayList<>();
+        if (one) sent.add(Build.VERSION.SDK_INT >= 33 ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class) : legacyStream(intent));
+        else {
+            List<Uri> all = Build.VERSION.SDK_INT >= 33 ? intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class) : legacyStreams(intent);
+            if (all != null) sent.addAll(all);
+        }
+        for (Uri uri : sent) {
+            // a picture another app hands over, never a file path into this app's own storage
+            if (uri != null && "content".equals(uri.getScheme()) && images.size() < MAX_IMAGES) images.add(uri);
+        }
+        return new SharedImages(images, sent.size());
     }
 
     @SuppressWarnings("deprecation")
@@ -53,32 +73,49 @@ public class OnSharePlugin extends Plugin {
         return intent.getParcelableExtra(Intent.EXTRA_STREAM);
     }
 
-    static synchronized void keep(Uri uri) {
-        pending = uri;
+    @SuppressWarnings("deprecation")
+    private static List<Uri> legacyStreams(Intent intent) {
+        return intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
     }
 
-    private static synchronized Uri takePending() {
-        Uri uri = pending;
+    static synchronized void keep(SharedImages images) {
+        pending = images;
+    }
+
+    private static synchronized SharedImages takePending() {
+        SharedImages images = pending;
         pending = null;
-        return uri;
+        return images;
     }
 
     @PluginMethod
     public void take(PluginCall call) {
-        Uri uri = takePending();
-        if (uri == null) {
+        SharedImages share = takePending();
+        if (share == null) {
             call.resolve(new JSObject());
             return;
         }
-        try {
-            Bitmap bitmap = Build.VERSION.SDK_INT >= 28 ? decode(uri) : decodeLegacy(uri);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out);
-            bitmap.recycle();
-            call.resolve(new JSObject().put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)).put("mime", "image/jpeg"));
-        } catch (Exception | OutOfMemoryError e) {
-            call.reject("The shared picture could not be read", "failed");
+        JSArray images = new JSArray();
+        String first = null;
+        for (Uri uri : share.uris()) {
+            // one picture of several that cannot be read is left out; the others still go
+            try {
+                Bitmap bitmap = Build.VERSION.SDK_INT >= 28 ? decode(uri) : decodeLegacy(uri);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out);
+                bitmap.recycle();
+                String data = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                if (first == null) first = data;
+                images.put(new JSObject().put("data", data).put("mime", "image/jpeg"));
+            } catch (Exception | OutOfMemoryError e) {
+                // next picture
+            }
         }
+        if (first == null) {
+            call.reject("The shared picture could not be read", "failed");
+            return;
+        }
+        call.resolve(new JSObject().put("total", share.total()).put("images", images).put("data", first).put("mime", "image/jpeg"));
     }
 
     /** Android 9 and up: every format the phone knows (HEIC too), already turned upright. */

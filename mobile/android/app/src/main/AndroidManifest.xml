@@ -33,9 +33,11 @@
             </intent-filter>
 
             <!-- "Share" on a photo in the gallery or any other app: the picture goes to the photo
-                 page, which reads the meal from it (OnSharePlugin). One picture at a time. -->
+                 page, which reads the meal from it (OnSharePlugin). Several pictures shared at
+                 once are photos of one meal. -->
             <intent-filter android:label="@string/share_photo">
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>

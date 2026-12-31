@@ -21,16 +21,18 @@ export interface VisionProvider {
   thirdParty: boolean
   /**
    * a meal photo by default; `task` asks something else of the same model: a nutrition label on
-   * a photo, or (kind 'text', with an empty image) a question that needs no picture at all
+   * a photo, (kind 'text', with an empty image) a question that needs no picture at all, or
+   * (kind 'meal') the meal again with words of its own: several photos of one meal, a correction.
+   * One picture or several, each a JPEG in base64; '' or [] for none.
    */
-  analyze(jpegBase64: string, signal: AbortSignal, locale?: string, task?: VisionTask): Promise<unknown>
+  analyze(jpegBase64: string | string[], signal: AbortSignal, locale?: string, task?: VisionTask): Promise<unknown>
   ping(signal: AbortSignal): Promise<boolean>
   /** Like ping, but says what is wrong (a bad key, no credit, an unknown model). */
   diagnose?(signal: AbortSignal): Promise<AiErrorKind | null>
 }
 
 export interface VisionTask {
-  kind: 'label' | 'text'
+  kind: 'label' | 'text' | 'meal'
   prompt: string
   schema: object
 }
@@ -53,6 +55,9 @@ export class AiProviderError extends Error {
     super(message)
   }
 }
+
+/** The pictures of a call as a list: one, several or none. */
+const pictures = (img: string | string[]): string[] => (typeof img === 'string' ? (img ? [img] : []) : img)
 
 async function send(url: string, body: unknown, signal: AbortSignal, headers: Record<string, string> = {}) {
   let res: Response
@@ -127,12 +132,13 @@ function ollama(c: AiConfig): VisionProvider {
     id: 'ollama',
     model: c.ollamaModel,
     thirdParty: c.thirdParty,
-    async analyze(img, signal, locale = 'en', task) {
+    async analyze(image, signal, locale = 'en', task) {
+      const imgs = pictures(image)
       // Streamed: a vision model on a small CPU can need several minutes, and a single
       // unstreamed answer would run into Node's 5-minute wait for response headers.
       const res = await send(
         `${base}/api/chat`,
-        { model: c.ollamaModel, stream: true, format: task?.schema ?? analysisJsonSchema, options: { temperature: 0, num_ctx: 4096 }, messages: [{ role: 'user', content: task?.prompt ?? promptFor(locale), ...(img ? { images: [img] } : {}) }] },
+        { model: c.ollamaModel, stream: true, format: task?.schema ?? analysisJsonSchema, options: { temperature: 0, num_ctx: 4096 }, messages: [{ role: 'user', content: task?.prompt ?? promptFor(locale), ...(imgs.length ? { images: imgs } : {}) }] },
         signal,
       )
       let out = ''
@@ -199,12 +205,13 @@ function openaiCompatible(c: AiConfig): VisionProvider {
     id: 'openai-compatible',
     model: c.model,
     thirdParty: c.thirdParty,
-    async analyze(img, signal, locale = 'en', task) {
+    async analyze(image, signal, locale = 'en', task) {
+      const imgs = pictures(image)
       if (!base || !c.model) throw new AiProviderError('unavailable', 'The provider address and model must be set')
       const body = {
         model: c.model,
         response_format: { type: 'json_object' },
-        messages: [{ role: 'user', content: [{ type: 'text', text: (task?.prompt ?? promptFor(locale)) + '\n\nJSON schema:\n' + JSON.stringify(task?.schema ?? analysisJsonSchema) }, ...(img ? [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${img}` } }] : [])] }],
+        messages: [{ role: 'user', content: [{ type: 'text', text: (task?.prompt ?? promptFor(locale)) + '\n\nJSON schema:\n' + JSON.stringify(task?.schema ?? analysisJsonSchema) }, ...imgs.map((img) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${img}` } }))] }],
       }
       let r: Record<string, unknown>
       try {
@@ -266,7 +273,8 @@ function anthropic(c: AiConfig): VisionProvider {
     id: 'anthropic',
     model,
     thirdParty: true,
-    async analyze(img, signal, locale = 'en', task) {
+    async analyze(image, signal, locale = 'en', task) {
+      const imgs = pictures(image)
       if (!c.anthropicApiKey) throw new AiProviderError('auth', 'No Anthropic API key is set')
       try {
         const res = await client().messages.parse(
@@ -279,7 +287,7 @@ function anthropic(c: AiConfig): VisionProvider {
               {
                 role: 'user',
                 content: [
-                  ...(img ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: img } }] : []),
+                  ...imgs.map((img) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: img } })),
                   { type: 'text' as const, text: task?.prompt ?? promptFor(locale) },
                 ],
               },
@@ -287,7 +295,7 @@ function anthropic(c: AiConfig): VisionProvider {
           },
           { signal },
         )
-        if (res.stop_reason === 'refusal') throw new AiProviderError('refused', img ? 'Claude declined to look at this photo' : 'Claude declined to answer this')
+        if (res.stop_reason === 'refusal') throw new AiProviderError('refused', imgs.length ? 'Claude declined to look at this photo' : 'Claude declined to answer this')
         if (res.stop_reason === 'max_tokens') throw new AiProviderError('bad_response', 'Claude ran out of room before it finished')
         if (res.parsed_output != null) return res.parsed_output
         const text = res.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
@@ -349,10 +357,12 @@ export function claudeCode(c: AiConfig): VisionProvider {
     id: 'claude-code',
     model: 'Claude Code',
     thirdParty: true,
-    async analyze(img, signal, locale = 'en', task) {
+    async analyze(image, signal, locale = 'en', task) {
+      const imgs = pictures(image)
+      if (imgs.length > 1 || task?.kind === 'meal') throw new AiProviderError('unavailable', 'Choose a photo provider that supports meal corrections and multiple photos')
       let res: Response
       try {
-        res = await fetch(`${base}/analyze`, { method: 'POST', headers, signal, body: JSON.stringify({ image: img, prompt: task?.prompt ?? promptFor(locale), schema: task?.schema ?? analysisJsonSchema }) })
+        res = await fetch(`${base}/analyze`, { method: 'POST', headers, signal, body: JSON.stringify({ image: imgs[0] ?? '', prompt: task?.prompt ?? promptFor(locale), schema: task?.schema ?? analysisJsonSchema }) })
       } catch {
         if (signal.aborted) throw new AiProviderError('timeout', 'Claude Code did not answer in time')
         throw new AiProviderError('unavailable', 'The Claude Code bridge on this server is not running')
@@ -398,7 +408,8 @@ function mock(): VisionProvider {
     id: 'mock',
     model: 'mock-vision',
     thirdParty: false,
-    async analyze(_img, _signal, _locale, task) {
+    async analyze(image, _signal, _locale, task) {
+      const n = pictures(image).length
       if (task?.kind === 'text')
         return {
           isFood: true,
@@ -415,7 +426,7 @@ function mock(): VisionProvider {
           { name: 'rolled oats', searchTerms: ['oats rolled', 'oatmeal'], estimatedGrams: 60, portionDescription: 'a bowl of oats', confidence: 'high', notes: null },
           { name: 'banana', searchTerms: ['bananas raw'], estimatedGrams: 110, portionDescription: 'one medium banana, sliced', confidence: 'medium', notes: null },
         ],
-        uncertainties: ['Mock provider: this answer is canned and does not look at the photo.', 'Milk or water in the oats cannot be seen.'],
+        uncertainties: ['Mock provider: this answer is canned and does not look at the photo.', 'Milk or water in the oats cannot be seen.', ...(task?.kind === 'meal' ? [`Mock provider: asked about ${n} photos with words of its own.`] : [])],
       }
     },
     async ping() {

@@ -8,7 +8,8 @@
 > | Change | Where |
 > |---|---|
 > | **MCP for AI assistants**: `POST /api/mcp` lets an assistant (Claude Code and others) read the diary and log food you describe, with token scopes of its own (`diary:read`, `diary:write`, and `app:assistant` for everything around the diary: supplements, portions, favourites, body weight, targets) | [docs/MCP.md](docs/MCP.md) |
-> | **Android: share a photo from the gallery** to the app; it opens the photo page and reads the meal from it | `OnSharePlugin.java` |
+> | **Android: share a photo from the gallery** to the app; it opens the photo page and reads the meal from it. Several photos shared (or chosen) at once count as one meal, up to six | `OnSharePlugin.java`, `src/modules/ai/service.ts` |
+> | **Correct a photo analysis in words**: after the AI has answered, say what is different ("that is brown rice, about 200 g") and it looks again, with its earlier answer and your note | `src/app/(app)/photo/page.tsx`, `mealPrompt` in `src/modules/ai/schema.ts` |
 > | **Android: home screen widget** with Search, Scan and Photo | `QuickAddWidget.java` |
 > | **Open Food Facts**: 15 product reads and 10 searches a minute as its API asks (the original allows 100), both adjustable, and an optional account (`OFF_USER`, `OFF_PASSWORD`) | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
 > | **OpenAI-compatible AI**: asks again without `temperature` when a model refuses `temperature: 0` | `src/modules/ai/providers.ts` |

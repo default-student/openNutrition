@@ -1,9 +1,11 @@
 'use client'
 // Meal photo -> AI suggestions -> the user corrects foods and amounts -> diary.
 // Nothing is saved without the explicit "Save" below. Nutrients come from the catalogue.
+// A meal can be several photos at once (chosen together, or shared to the app together). Once the
+// AI has answered, the person can say in words what is different and have it look again.
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApp } from '@/components/AppProvider'
 import { defaultMeal } from '@/components/AddSheet'
 import Icon from '@/components/Icon'
@@ -32,8 +34,14 @@ interface Analysis {
   errorCode?: string | null
   createdAt: string
   hasPhoto: boolean
-  result: { isFood: boolean; uncertainties: string[]; candidates: Candidate[] } | null
+  /** how many photos of this meal the server still has */
+  photoCount?: number
+  /** done: what the AI found; `correction` is what the person told it before this answer */
+  result: { isFood?: boolean; uncertainties?: string[]; candidates?: Candidate[]; correction?: string; previousId?: string } | null
 }
+/** As on the server (MAX_PHOTOS, MAX_NOTE in src/modules/ai/schema.ts). */
+const MAX_PHOTOS = 6
+const MAX_NOTE = 500
 interface AiStatus {
   enabled: boolean
   available: boolean
@@ -67,7 +75,11 @@ export default function PhotoPage() {
   const [date, setDate] = useState(params.get('date') ?? localISO())
   const [meal, setMeal] = useState(params.get('meal') ?? defaultMeal(user.settings.mealSlots))
   const status = useApi<AiStatus>('/api/v1/ai/status')
-  const [preview, setPreview] = useState<string | null>(null)
+  const [previews, setPreviews] = useState<string[]>([])
+  // the photos as they were sent, to send again with a correction (the server may keep none)
+  const sent = useRef<Blob[]>([])
+  const [shareCount, setShareCount] = useState<{ used: number; total: number } | null>(null)
+  const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | null>(null)
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
@@ -79,14 +91,21 @@ export default function PhotoPage() {
   const [resume, setResume] = useState(() => params.get('a'))
   const [now, setNow] = useState(0)
 
-  function apply(a: Analysis) {
-    setPending(null)
-    if (a.status === 'failed') {
-      setError(new ApiError(502, a.errorCode ?? 'ai_failed', (a.error ?? '') + (a.error?.endsWith('.') ? '' : '.')))
-      return
+  const remember = useCallback((id: string | null) => {
+    const u = new URL(window.location.href)
+    if (id) u.searchParams.set('a', id)
+    else u.searchParams.delete('a')
+    window.history.replaceState(window.history.state, '', u)
+  }, [])
+
+  const show = useCallback((a: Analysis) => {
+    if (a.status !== 'done' || !a.result?.candidates) return
+    if (!sent.current.length) {
+      setPreviews(Array.from({ length: a.photoCount ?? Number(a.hasPhoto) }, (_, i) =>
+        `/api/v1/ai/analyses/${a.id}/photo?i=${i}`))
     }
-    if (a.status !== 'done' || !a.result) return
     setAnalysis(a)
+    setNote('')
     setItems(
       a.result.candidates.map((c, i): ReviewItem => {
         const food = c.matches[0] ?? null
@@ -94,61 +113,82 @@ export default function PhotoPage() {
         return food ? { ...base, ...portionOf(food, { grams: c.estimatedGrams }, imperial) } : { ...base, amount: c.estimatedGrams ? Math.round(c.estimatedGrams) : null, unit: 'g' }
       }),
     )
-  }
-  function remember(id: string | null) {
-    const u = new URL(window.location.href)
-    if (id) u.searchParams.set('a', id)
-    else u.searchParams.delete('a')
-    window.history.replaceState(window.history.state, '', u)
-  }
+  }, [imperial])
+
+  const apply = useCallback((a: Analysis) => {
+    setPending(null)
+    if (a.status === 'done') {
+      show(a)
+      remember(a.id)
+    } else {
+      remember(a.result?.previousId ?? null)
+      if (a.status === 'failed') {
+        setError(new ApiError(502, a.errorCode ?? 'ai_failed', a.error ?? ''))
+        setNote(a.result?.correction ?? '')
+      }
+    }
+  }, [remember, show])
 
   useEffect(() => {
     if (!resume) return
     let gone = false
-    api<{ analysis: Analysis }>(`/api/v1/ai/analyses/${resume}`)
-      .then(({ analysis: a }) => {
-        if (gone) return
-        if (a.hasPhoto) setPreview(`/api/v1/ai/analyses/${a.id}/photo`)
-        if (a.status === 'pending') setPending(a)
-        else if (a.status === 'done' || a.status === 'failed') apply(a)
-        else remember(null)
-      })
-      .catch(() => remember(null))
-      .finally(() => {
-        if (!gone) setResume(null)
-      })
-    return () => {
-      gone = true
+    async function reopen() {
+      const { analysis: a } = await api<{ analysis: Analysis }>(`/api/v1/ai/analyses/${resume}`)
+      const previousId = a.result?.previousId
+      if (a.status !== 'done' && previousId) {
+        const original = await api<{ analysis: Analysis }>(`/api/v1/ai/analyses/${previousId}`).catch(() => null)
+        if (!gone && original) show(original.analysis)
+      }
+      if (gone) return
+      if (a.status === 'pending') {
+        setNote(a.result?.correction ?? '')
+        setPending(a)
+      } else apply(a)
     }
-  }, [resume])
+    void reopen()
+      .catch(() => { if (!gone) remember(null) })
+      .finally(() => { if (!gone) setResume(null) })
+    return () => { gone = true }
+  }, [resume, apply, remember, show])
 
   const pendingId = pending?.id
   useEffect(() => {
     if (!pendingId) return
+    let gone = false
+    let poll: ReturnType<typeof setTimeout>
     const tick = setInterval(() => setNow(Date.now()), 1000)
-    const poll = setInterval(async () => {
+    async function check() {
       try {
         const { analysis: a } = await api<{ analysis: Analysis }>(`/api/v1/ai/analyses/${pendingId}`)
-        if (a.status !== 'pending') apply(a)
+        if (gone) return
+        if (a.status !== 'pending') {
+          apply(a)
+          return
+        }
       } catch {
-        // offline for a moment: keep waiting
+        // Keep polling after a transient connection failure.
       }
-    }, 2500)
-    return () => {
-      clearInterval(tick)
-      clearInterval(poll)
+      if (!gone) poll = setTimeout(check, 2500)
     }
-  }, [pendingId])
+    poll = setTimeout(check, 2500)
+    return () => {
+      gone = true
+      clearInterval(tick)
+      clearTimeout(poll)
+    }
+  }, [pendingId, apply])
 
-  async function onFile(file: File | undefined) {
-    if (!file) return
+  /** Send the photos (and, for a finished analysis, the person's correction) and take the answer. */
+  async function ask(correction?: { previous: string; note: string }) {
     setError(null)
-    setAnalysis(null)
-    setPreview(URL.createObjectURL(file))
     setBusy(true)
     try {
       const form = new FormData()
-      form.append('photo', await shrink(file), 'meal.jpg')
+      sent.current.forEach((b, i) => form.append('photo', b, `meal-${i + 1}.jpg`))
+      if (correction) {
+        form.append('previous', correction.previous)
+        form.append('note', correction.note)
+      }
       const r = await api<{ analysis: Analysis }>('/api/v1/ai/analyze', { form })
       if (r.analysis.status === 'pending') {
         remember(r.analysis.id)
@@ -161,6 +201,25 @@ export default function PhotoPage() {
     }
   }
 
+  async function onFiles(chosen: File[], sharedTotal?: number) {
+    if (!chosen.length) return
+    if (chosen.length > MAX_PHOTOS) toast(t('photo.tooMany', { n: MAX_PHOTOS }), true)
+    const files = chosen.slice(0, MAX_PHOTOS)
+    setShareCount(sharedTotal && sharedTotal > files.length ? { used: files.length, total: sharedTotal } : null)
+    setAnalysis(null)
+    remember(null)
+    setPreviews(files.map((f) => URL.createObjectURL(f)))
+    setBusy(true)
+    sent.current = await Promise.all(files.map(shrink))
+    await ask()
+  }
+
+  /** The person says what the AI got wrong; it looks again. What is on screen stays until it has. */
+  async function correct() {
+    if (!analysis || !note.trim()) return
+    await ask({ previous: analysis.id, note: note.trim() })
+  }
+
   // A photo shared to the Android app from the gallery (OnSharePlugin): the app opens this page
   // with ?shared=1 and hands the picture over once, as if it had been chosen here.
   const shared = params.get('shared') === '1'
@@ -169,22 +228,23 @@ export default function PhotoPage() {
     const u = new URL(window.location.href)
     u.searchParams.delete('shared')
     window.history.replaceState(window.history.state, '', u)
-    callNative<{ data?: string; mime?: string }>('OnShare', 'take')
+    callNative<{ data?: string; mime?: string; total?: number; images?: { data: string; mime?: string }[] }>('OnShare', 'take')
       .then((r) => {
-        if (!r.data) return
-        const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))
-        void onFile(new File([bytes], 'shared.jpg', { type: r.mime ?? 'image/jpeg' }))
+        // several pictures shared at once come as `images`; an app from before that sends one
+        const pics = r.images?.length ? r.images : r.data ? [{ data: r.data, mime: r.mime }] : []
+        void onFiles(pics.map((p, i) => new File([Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0))], `shared-${i + 1}.jpg`, { type: p.mime ?? 'image/jpeg' })), r.total)
       })
       .catch(() => toast(t('photo.sharedFailed'), true))
-    // once, when the page opens: onFile and t are the ones of that first render
+    // once, when the page opens: onFiles and t are the ones of that first render
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shared])
 
   async function cancel() {
     if (pending) await api(`/api/v1/ai/analyses/${pending.id}`, { method: 'DELETE' }).catch(() => {})
-    remember(null)
+    remember(analysis?.id ?? pending?.result?.previousId ?? null)
     setPending(null)
-    setPreview(null)
+    // a correction that was cancelled leaves the answer it was meant to correct
+    if (!analysis) setPreviews([])
   }
 
   const working = busy || !!pending || !!resume
@@ -214,15 +274,55 @@ export default function PhotoPage() {
     remember(null)
     setAnalysis(null)
     setItems([])
-    setPreview(null)
+    setPreviews([])
+    sent.current = []
+    setShareCount(null)
   }
 
   const s = status.data
   const manualHref = `/add?date=${date}&meal=${meal}`
 
+  const pictures = (one: string) =>
+    previews.length > 1 ? (
+      <div className="grid grid-cols-3 gap-2 mb-3">
+        {previews.map((p) => (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img key={p} src={p} alt="" className="w-full aspect-square rounded-[var(--r-card)] object-cover" />
+        ))}
+      </div>
+    ) : previews.length === 1 ? (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={previews[0]} alt="" className={'w-full rounded-[var(--r-card)] mb-3 object-cover ' + one} />
+    ) : null
+  const progress = working && (
+    <div className="card" aria-live="polite">
+      <div className="flex items-center gap-3">
+        <span className="skeleton w-6 h-6 rounded-full shrink-0" />
+        <span className="flex-1">{t('photo.analyzing')}</span>
+        {waited > 0 && <span className="num muted small">{Math.floor(waited / 60)}:{String(waited % 60).padStart(2, '0')}</span>}
+      </div>
+      {pending && (
+        <>
+          <p className="small muted mt-2">{pending.provider === 'ollama' ? t('photo.slowLocal') : t('photo.slow')}</p>
+          <button className="btn plain sm mt-2 !px-0" onClick={cancel}>{t('common.cancel')}</button>
+        </>
+      )}
+    </div>
+  )
+  const failure = error && (
+    <div className="banner bad" role="alert">
+      <Icon name="warning" />
+      <div>
+        {error.code === 'correction_in_progress' ? t('photo.correctionExists') : errorText(error, t)}
+        <div className="mt-1"><Link className="text-acc-ink hit" href={manualHref}>{t('photo.fallback')}</Link></div>
+      </div>
+    </div>
+  )
+
   return (
     <>
       <Header title={t('photo.title')} back={{ label: t('common.back'), to: '/' }} />
+      {shareCount && <div className="banner" role="status"><Icon name="warning" /><span>{t('photo.sharedPartial', shareCount)}</span></div>}
       {status.loading && <Skeleton h={120} />}
       {status.error && <ErrorBox error={status.error} onRetry={status.reload} t={t} stale={!!status.data} />}
       {s && !s.enabled && (
@@ -255,15 +355,15 @@ export default function PhotoPage() {
             <div className="grid gap-2 mb-3">
               <label className="btn primary">
                 <Icon name="camera" /> {t('photo.take')}
-                <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => onFile(e.target.files?.[0])} disabled={busy || !!pending} />
+                <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => onFiles([...(e.target.files ?? [])])} disabled={busy || !!pending} />
               </label>
               <label className="btn">
                 <Icon name="image" /> {t('photo.choose')}
-                <input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif" className="sr-only" onChange={(e) => onFile(e.target.files?.[0])} disabled={busy || !!pending} data-testid="photo-input" />
+                <input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif" multiple className="sr-only" onChange={(e) => onFiles([...(e.target.files ?? [])])} disabled={busy || !!pending} data-testid="photo-input" />
               </label>
             </div>
           )}
-          {!preview && !working && (
+          {!previews.length && !working && (
             <section className="sect-b mb-3" aria-label={t('photo.tipsTitle')}>
               {(
                 [
@@ -280,54 +380,37 @@ export default function PhotoPage() {
               ))}
             </section>
           )}
-          {preview && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={preview} alt="" className={'w-full rounded-[var(--r-card)] mb-3 object-cover ' + (working ? 'max-h-48' : 'max-h-72')} />
-          )}
-          {working && (
-            <div className="card" aria-live="polite">
-              <div className="flex items-center gap-3">
-                <span className="skeleton w-6 h-6 rounded-full shrink-0" />
-                <span className="flex-1">{t('photo.analyzing')}</span>
-                {waited > 0 && <span className="num muted small">{Math.floor(waited / 60)}:{String(waited % 60).padStart(2, '0')}</span>}
-              </div>
-              {pending && (
-                <>
-                  <p className="small muted mt-2">{pending.provider === 'ollama' ? t('photo.slowLocal') : t('photo.slow')}</p>
-                  <button className="btn plain sm mt-2 !px-0" onClick={cancel}>{t('common.cancel')}</button>
-                </>
-              )}
-            </div>
-          )}
-          {error && (
-            <div className="banner bad" role="alert">
-              <Icon name="warning" />
-              <div>
-                {errorText(error, t)}
-                <div className="mt-1"><Link className="text-acc-ink hit" href={manualHref}>{t('photo.fallback')}</Link></div>
-              </div>
-            </div>
-          )}
+          {pictures(working ? 'max-h-48' : 'max-h-72')}
+          {progress}
+          {failure}
         </>
       )}
 
       {analysis && (
         <>
-          {preview && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={preview} alt="" className="w-full rounded-[var(--r-card)] mb-3 max-h-56 object-cover" />
-          )}
+          {pictures('max-h-56')}
           <div className="banner" role="note"><Icon name="info" /><span>{t('photo.estimateWarning')}</span></div>
+          {analysis.result?.correction && <div className="banner info" role="note"><Icon name="sparkles" /><span>{t('photo.correct.applied', { note: analysis.result.correction })}</span></div>}
           {!analysis.result?.isFood && <div className="card"><p className="mb-3">{t('photo.notFood')}</p><Link className="btn tinted" href={manualHref}>{t('photo.fallback')}</Link></div>}
 
           <MealReview items={items} onChange={setItems} ai />
 
-          {(analysis.result?.uncertainties.length ?? 0) > 0 && (
+          {(analysis.result?.uncertainties?.length ?? 0) > 0 && (
             <div className="card">
               <h2>{t('photo.uncertainties')}</h2>
-              <ul className="list-disc ps-5 text-[0.9375rem] grid gap-1">{analysis.result?.uncertainties.map((u, i) => <li key={i}>{u}</li>)}</ul>
+              <ul className="list-disc ps-5 text-[0.9375rem] grid gap-1">{analysis.result?.uncertainties?.map((u, i) => <li key={i}>{u}</li>)}</ul>
             </div>
           )}
+
+          {progress || (
+            <div className="card">
+              <label className="lbl" htmlFor="p-note">{t('photo.correct.title')}</label>
+              <textarea id="p-note" className="field on2" rows={2} maxLength={MAX_NOTE} value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('photo.correct.placeholder')} />
+              <p className="small muted mt-1 mb-3">{t('photo.correct.hint')}</p>
+              <button className="btn tinted" onClick={correct} disabled={saving || !note.trim()}>{t('photo.correct.send')}</button>
+            </div>
+          )}
+          {failure}
 
           <div className="card">
             <div className="form-grid mb-3">
@@ -341,8 +424,8 @@ export default function PhotoPage() {
               </div>
             </div>
             <div className="flex justify-between mb-3"><span className="muted">{t('nutrient.energy')} · {t('food.estimated')}</span><span className="num font-semibold">{fmt.energy(total)}</span></div>
-            <button className="btn primary mb-2" onClick={save} disabled={saving || ready.length === 0}>{t('photo.saveAll', { n: ready.length })}</button>
-            <button className="btn" onClick={discard}>{t('photo.discard')}</button>
+            <button className="btn primary mb-2" onClick={save} disabled={saving || working || ready.length === 0}>{t('photo.saveAll', { n: ready.length })}</button>
+            <button className="btn" onClick={discard} disabled={working}>{t('photo.discard')}</button>
           </div>
         </>
       )}

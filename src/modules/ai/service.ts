@@ -2,10 +2,13 @@
 //   photo -> provider -> strict schema -> catalogue matches -> editable confirmation -> diary.
 // Nothing reaches the diary without the user confirming. Quantities are estimates and every
 // entry created from a photo is flagged as estimated. Nutrients come from the catalogue.
+// A meal can be several photos (other angles, its parts, its packaging), and the person can
+// correct a finished analysis in words: that is a new analysis, asked with the old answer and
+// their correction, which replaces the old one once it is done.
 
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { and, eq, isNotNull, lt } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { Db } from '@/db'
 import { aiAnalyses } from '@/db/schema'
@@ -17,7 +20,7 @@ import { foodDto, searchFoods, type Food } from '../foods/service'
 import { processMealPhoto } from './image'
 import { AI_ERROR_STATUS, AiProviderError, providerFor } from './providers'
 import { loadAiConfig } from './settings'
-import { parseAnalysis, type AiCandidate } from './schema'
+import { analysisJsonSchema, mealPrompt, parseAnalysis, MAX_NOTE, MAX_PHOTOS, type AiCandidate } from './schema'
 
 export type Analysis = typeof aiAnalyses.$inferSelect
 
@@ -45,6 +48,32 @@ function matchDto(f: ReturnType<typeof foodDto>) {
 
 function photoDir(userId: string) {
   return path.join(config().UPLOAD_DIR, 'meal-photos', userId)
+}
+
+/**
+ * What the `result` column holds. From the start: how many photos the meal has (when more than
+ * one) and the correction it was asked with. Once done: what the model found.
+ */
+export interface AnalysisResult {
+  photos?: number
+  correction?: string
+  previousId?: string
+  isFood?: boolean
+  uncertainties?: string[]
+  candidates?: CandidateWithMatches[]
+}
+
+type Stored = Pick<Analysis, 'imagePath' | 'result'>
+
+/** The kept photos of an analysis: the first at `imagePath`, the others beside it as -2, -3, … */
+export function photoPaths(a: Stored): string[] {
+  if (!a.imagePath) return []
+  const n = Math.min(MAX_PHOTOS, Math.max(1, Number((a.result as AnalysisResult | null)?.photos) || 1))
+  return Array.from({ length: n }, (_, i) => (i === 0 ? a.imagePath! : a.imagePath!.replace(/\.jpg$/, `-${i + 1}.jpg`)))
+}
+
+async function removePhotos(a: Stored) {
+  for (const p of photoPaths(a)) await rm(p, { force: true })
 }
 
 let pingCache: { at: number; ok: boolean; key: string } | null = null
@@ -157,11 +186,11 @@ export async function matchCandidate(db: Db, userId: string, c: Pick<AiCandidate
 
 export async function purgeExpiredPhotos(db: Db) {
   const expired = await db
-    .select({ id: aiAnalyses.id, imagePath: aiAnalyses.imagePath })
+    .select({ id: aiAnalyses.id, imagePath: aiAnalyses.imagePath, result: aiAnalyses.result })
     .from(aiAnalyses)
     .where(and(isNotNull(aiAnalyses.imagePath), lt(aiAnalyses.imageExpiresAt, new Date())))
   for (const e of expired) {
-    if (e.imagePath) await rm(e.imagePath, { force: true })
+    await removePhotos(e)
     await db.update(aiAnalyses).set({ imagePath: null, imageExpiresAt: null }).where(eq(aiAnalyses.id, e.id))
   }
   return expired.length
@@ -188,39 +217,86 @@ function dedupe(foods: AiCandidate[]): AiCandidate[] {
   })
 }
 
+/** A correction: the analysis it corrects and what the person says is different. */
+export const correctionSchema = z.object({ previousId: z.uuid(), note: z.string().trim().min(1).max(MAX_NOTE) })
+
 /**
- * Start an analysis. It runs as a job: when the provider answers within a few seconds the
- * finished analysis comes back directly; a slow (local) model answers later and the client
- * polls `GET /api/v1/ai/analyses/{id}`, which shows status "pending" until then.
+ * Start an analysis of one meal, from one photo or several. It runs as a job: when the provider
+ * answers within a few seconds the finished analysis comes back directly; a slow (local) model
+ * answers later and the client polls `GET /api/v1/ai/analyses/{id}`, which shows status "pending"
+ * until then.
+ *
+ * With `correction` the model is asked again, with its earlier answer and the person's words.
+ * The photos are the ones sent along, else the kept ones of the earlier analysis, else none (the
+ * model then works from its answer and the correction). The earlier analysis is discarded when
+ * the new one is done, and stays as it is when the new one fails.
  */
-export async function analyzeMealPhoto(db: Db, user: User, file: Buffer, opts: { wait?: number; onLate?: (a: Analysis) => void } = {}) {
+export async function analyzeMealPhoto(db: Db, user: User, file: Buffer | Buffer[], opts: { wait?: number; onLate?: (a: Analysis) => void; correction?: z.infer<typeof correctionSchema> } = {}) {
   const provider = providerFor((await loadAiConfig(db)).cfg, user.id)
   if (!provider) throw new HttpError(503, 'ai_disabled', 'Photo analysis is not set up on this server. Add the foods manually.')
   if (provider.thirdParty && !user.settings.aiPhotoConsent)
     throw new HttpError(412, 'consent_required', 'This server sends photos to an external AI provider. Confirm in Settings before using photo analysis.')
   await purgeExpiredPhotos(db).catch(() => {})
 
-  const jpeg = await processMealPhoto(file, config().MAX_UPLOAD_MB * 1048576)
+  const files = Array.isArray(file) ? file : [file]
+  if (files.length > MAX_PHOTOS) throw new HttpError(400, 'too_many_photos', `At most ${MAX_PHOTOS} photos of one meal`)
+  const note = opts.correction?.note
+  let previous: Analysis | null = null
+  if (opts.correction) {
+    previous = await getAnalysis(db, user.id, opts.correction.previousId)
+    if (previous.status !== 'done' || !(previous.result as AnalysisResult | null)?.candidates) throw new HttpError(409, 'not_correctable', 'This analysis cannot be corrected')
+  } else if (!files.length) throw new HttpError(400, 'invalid_upload', 'Missing field "photo"')
+  const jpegs: Buffer[] = []
+  for (const f of files) jpegs.push(await processMealPhoto(f, config().MAX_UPLOAD_MB * 1048576))
+  if (!jpegs.length && previous) for (const p of photoPaths(previous)) await readFile(p).then((b) => jpegs.push(b), () => {})
+  const before = (previous?.result as AnalysisResult | null)?.candidates ?? []
+  // what is known before the model answers, and stays with the answer
+  const about: AnalysisResult = { ...(jpegs.length > 1 ? { photos: jpegs.length } : {}), ...(previous && note ? { correction: note, previousId: previous.id } : {}) }
   const id = crypto.randomUUID()
   const cancel = new AbortController()
   const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(timeoutFor(provider.id))])
   const retention = user.settings.photoRetentionDays
-  let imagePath: string | null = null
-  if (retention > 0) {
-    await mkdir(photoDir(user.id), { recursive: true })
-    imagePath = path.join(photoDir(user.id), `${id}.jpg`)
-    await writeFile(imagePath, jpeg, { mode: 0o600 })
+  const imagePath = retention > 0 && jpegs.length ? path.join(photoDir(user.id), `${id}.jpg`) : null
+  const stored = { imagePath, result: about }
+
+  const { id: providerId, model } = provider
+  async function insert(db: Db) {
+    const [row] = await db
+      .insert(aiAnalyses)
+      .values({ id, userId: user.id, provider: providerId, model, status: 'pending', imagePath, imageExpiresAt: imagePath ? new Date(Date.now() + retention * 86_400_000) : null, result: Object.keys(about).length ? about : null })
+      .returning()
+    return row
   }
-  const [pending] = await db
-    .insert(aiAnalyses)
-    .values({ id, userId: user.id, provider: provider.id, model: provider.model, status: 'pending', imagePath, imageExpiresAt: imagePath ? new Date(Date.now() + retention * 86_400_000) : null })
-    .returning()
+
+  let pending: Analysis
+  try {
+    if (imagePath) {
+      await mkdir(photoDir(user.id), { recursive: true })
+      const paths = photoPaths(stored)
+      for (const [i, jpeg] of jpegs.entries()) await writeFile(paths[i], jpeg, { mode: 0o600 })
+    }
+    const previousId = previous?.id
+    pending = previousId ? await db.transaction(async (txRaw) => {
+      const tx = txRaw as unknown as Db
+      // Serialize requests for the same original, including requests handled by other processes.
+      const [original] = await tx.select({ status: aiAnalyses.status }).from(aiAnalyses)
+        .where(and(eq(aiAnalyses.id, previousId), eq(aiAnalyses.userId, user.id))).for('update')
+      if (original?.status !== 'done') throw new HttpError(409, 'not_correctable', 'This analysis cannot be corrected')
+      await ensureNoCorrection(tx, user.id, previousId)
+      return insert(tx)
+    }) : await insert(db)
+  } catch (error) {
+    await removePhotos(stored).catch(() => {})
+    throw error
+  }
 
   running.set(id, cancel)
   const job = (async () => {
     let parsed
     try {
-      parsed = parseAnalysis(await provider.analyze(jpeg.toString('base64'), signal, user.locale))
+      // one photo and nothing to add is the provider's own question; anything else brings its words
+      const task = jpegs.length !== 1 || note ? { kind: 'meal' as const, prompt: mealPrompt(user.locale, jpegs.length, note ? { previous: before, note } : undefined), schema: analysisJsonSchema } : undefined
+      parsed = parseAnalysis(await provider.analyze(jpegs.map((j) => j.toString('base64')), signal, user.locale, task))
     } catch (e) {
       const message = e instanceof AiProviderError ? e.message : (e as Error).message
       const code = e instanceof AiProviderError ? `ai_${e.kind}` : 'ai_bad_response'
@@ -238,9 +314,11 @@ export async function analyzeMealPhoto(db: Db, user: User, file: Buffer, opts: {
       console.error('photo matching:', (e as Error).message)
       return { row, error: new HttpError(500, 'internal', 'Something went wrong', { analysisId: id }) }
     }
-    const result = { isFood: parsed.isFood, uncertainties: parsed.uncertainties, candidates }
+    const result: AnalysisResult = { ...about, isFood: parsed.isFood, uncertainties: parsed.uncertainties, candidates }
     // a user who discarded it while it was running keeps it discarded
     const [row] = await db.update(aiAnalyses).set({ status: 'done', result }).where(and(eq(aiAnalyses.id, id), eq(aiAnalyses.status, 'pending'))).returning()
+    // the corrected answer takes the place of the one it corrects
+    if (row && previous) await discardAnalysis(db, user.id, previous.id).catch(() => {})
     return { row: row ?? pending, error: null }
   })().finally(() => running.delete(id))
 
@@ -260,7 +338,7 @@ export function analysisDto(a: Analysis) {
   const { userId: _u, imagePath, error, ...rest } = a
   // a failed analysis stores "[ai_auth] text": the code for the app's own words, the text for logs
   const m = /^\[(ai_[a-z_]+)\] (.*)$/s.exec(error ?? '')
-  return { ...rest, error: m ? m[2] : error, errorCode: m ? m[1] : null, hasPhoto: !!imagePath }
+  return { ...rest, error: m ? m[2] : error, errorCode: m ? m[1] : null, hasPhoto: !!imagePath, photoCount: photoPaths(a).length }
 }
 
 export async function getAnalysis(db: Db, userId: string, id: string): Promise<Analysis> {
@@ -272,6 +350,16 @@ export async function getAnalysis(db: Db, userId: string, id: string): Promise<A
     return row ?? (await db.select().from(aiAnalyses).where(eq(aiAnalyses.id, a.id)))[0]
   }
   return a
+}
+
+async function ensureNoCorrection(db: Db, userId: string, originalId: string) {
+  const active = await db.select({ id: aiAnalyses.id }).from(aiAnalyses)
+    .where(and(eq(aiAnalyses.userId, userId), sql`${aiAnalyses.result}->>'previousId' = ${originalId}`, inArray(aiAnalyses.status, ['pending', 'done', 'confirmed'])))
+  for (const correction of active) {
+    const { status } = await getAnalysis(db, userId, correction.id)
+    if (status === 'pending' || status === 'done' || status === 'confirmed')
+      throw new HttpError(409, 'correction_in_progress', 'A correction for this analysis already exists')
+  }
 }
 
 export const confirmSchema = z.object({
@@ -291,23 +379,30 @@ export const confirmSchema = z.object({
 
 /** The user-reviewed result becomes diary entries, flagged as estimated. */
 export async function confirmAnalysis(db: Db, user: User, id: string, input: z.infer<typeof confirmSchema>) {
-  const a = await getAnalysis(db, user.id, id)
-  if (a.status !== 'done') throw new HttpError(409, 'not_confirmable', a.status === 'confirmed' ? 'This analysis was already saved' : 'This analysis cannot be saved')
-  const entries = []
-  for (const item of input.items) {
-    const e =
-      'foodId' in item
-        ? await addEntry(db, user, { date: input.date, mealSlot: input.mealSlot, foodId: item.foodId, amount: item.amount, unit: item.unit, sourceKind: 'ai_photo', estimated: true, aiAnalysisId: a.id })
-        : await addEntry(db, user, { date: input.date, mealSlot: input.mealSlot, custom: item.custom, amount: 1, unit: 'serving', sourceKind: 'ai_photo', estimated: true, aiAnalysisId: a.id })
-    entries.push(entryDto(e))
-  }
-  await db.update(aiAnalyses).set({ status: 'confirmed', confirmedAt: new Date() }).where(eq(aiAnalyses.id, a.id))
-  return entries
+  return db.transaction(async (tx) => {
+    const db = tx as unknown as Db
+    if (!z.uuid().safeParse(id).success) throw notFound('analysis')
+    const [a] = await db.select().from(aiAnalyses)
+      .where(and(eq(aiAnalyses.id, id), eq(aiAnalyses.userId, user.id))).for('update')
+    if (!a) throw notFound('analysis')
+    if (a.status !== 'done') throw new HttpError(409, 'not_confirmable', a.status === 'confirmed' ? 'This analysis was already saved' : 'This analysis cannot be saved')
+    await ensureNoCorrection(db, user.id, id)
+    const entries = []
+    for (const item of input.items) {
+      const e =
+        'foodId' in item
+          ? await addEntry(db, user, { date: input.date, mealSlot: input.mealSlot, foodId: item.foodId, amount: item.amount, unit: item.unit, sourceKind: 'ai_photo', estimated: true, aiAnalysisId: a.id })
+          : await addEntry(db, user, { date: input.date, mealSlot: input.mealSlot, custom: item.custom, amount: 1, unit: 'serving', sourceKind: 'ai_photo', estimated: true, aiAnalysisId: a.id })
+      entries.push(entryDto(e))
+    }
+    await db.update(aiAnalyses).set({ status: 'confirmed', confirmedAt: new Date() }).where(eq(aiAnalyses.id, a.id))
+    return entries
+  })
 }
 
 export async function discardAnalysis(db: Db, userId: string, id: string) {
   const a = await getAnalysis(db, userId, id)
   running.get(a.id)?.abort()
-  if (a.imagePath) await rm(a.imagePath, { force: true })
+  await removePhotos(a)
   await db.update(aiAnalyses).set({ status: a.status === 'confirmed' ? 'confirmed' : 'discarded', imagePath: null, imageExpiresAt: null }).where(eq(aiAnalyses.id, a.id))
 }

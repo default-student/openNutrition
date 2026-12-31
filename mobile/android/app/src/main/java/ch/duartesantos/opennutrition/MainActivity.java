@@ -91,17 +91,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * A picture shared to the app ("Share" in the gallery): kept for the photo page (OnSharePlugin),
-     * which opens and reads the meal from it as if it had been chosen there. Signed out, the
+     * Pictures shared to the app ("Share" in the gallery, one or several at once): kept for the
+     * photo page (OnSharePlugin), which opens and reads the meal from them as if they had been
+     * chosen there. Signed out, the
      * server's sign-in page comes first and leads on to the photo page.
      */
     private void openShared(android.content.Intent intent) {
-        android.net.Uri image = OnSharePlugin.imageOf(intent);
-        if (image == null || bridge == null) return;
+        OnSharePlugin.SharedImages images = OnSharePlugin.imagesOf(intent);
+        if (images == null || images.total() == 0 || bridge == null) return;
         // once only, as for the widget
         intent.setAction(null);
         if (OnServerPlugin.savedOrigin(this) == null && !(OnServerPlugin.isLocal(this) && OnWebViewClient.hasLocalApp(this))) return;
-        OnSharePlugin.keep(image);
+        OnSharePlugin.keep(images);
         open("/photo?shared=1");
     }
 

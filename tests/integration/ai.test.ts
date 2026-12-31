@@ -295,3 +295,149 @@ describe('admin sets up the provider in the app', () => {
     await call(resetCfg, 'DELETE', '/x', { cookie: alice.cookie })
   })
 })
+
+describe('several photos of one meal', () => {
+  const photos = (n: number) => {
+    const f = new FormData()
+    for (let i = 0; i < n; i++) f.append('photo', new File([new Uint8Array(jpeg)], `meal-${i + 1}.jpg`, { type: 'image/jpeg' }))
+    return f
+  }
+  it('sends them to the model together, keeps them all and deletes them all', async () => {
+    await call(patchMe, 'PATCH', '/x', { cookie: alice.cookie, body: { settings: { photoRetentionDays: 7 } } })
+    const r = await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: photos(3) })
+    expect(r.status).toBe(201)
+    const a = r.json.analysis
+    expect(a.photoCount).toBe(3)
+    // the mock says how it was asked: all three, as one meal
+    expect(a.result.uncertainties).toContain('Mock provider: asked about 3 photos with words of its own.')
+    expect(a.result.candidates).toHaveLength(2)
+    const [row] = await h.db.select().from(aiAnalyses).where(eq(aiAnalyses.id, a.id))
+    const files = [row.imagePath!, row.imagePath!.replace(/\.jpg$/, '-2.jpg'), row.imagePath!.replace(/\.jpg$/, '-3.jpg')]
+    expect(files.every((f) => existsSync(f))).toBe(true)
+    expect((await call(photo, 'GET', '/x?i=2', { cookie: alice.cookie, params: { id: a.id } })).status).toBe(200)
+    expect((await call(photo, 'GET', '/x?i=3', { cookie: alice.cookie, params: { id: a.id } })).status).toBe(404)
+    expect((await call(photo, 'GET', '/x?i=1', { cookie: bob.cookie, params: { id: a.id } })).status).toBe(404)
+    await call(discard, 'DELETE', '/x', { cookie: alice.cookie, params: { id: a.id } })
+    expect(files.some((f) => existsSync(f))).toBe(false)
+    await call(patchMe, 'PATCH', '/x', { cookie: alice.cookie, body: { settings: { photoRetentionDays: 0 } } })
+  })
+  it('one photo stays the plain question, and seven are too many', async () => {
+    const one = await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: photos(1) })
+    expect(one.json.analysis.result.uncertainties).toHaveLength(2)
+    expect(one.json.analysis.photoCount).toBe(0)
+    const r = await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: photos(7) })
+    expect(r.status).toBe(400)
+    expect(r.json.error.code).toBe('too_many_photos')
+  })
+})
+
+describe('a correction in words', () => {
+  const rice = { isFood: true, foods: [{ name: 'cooked white rice', label: null, searchTerms: [], estimatedGrams: 150, portionDescription: null, confidence: 'medium', notes: null }], uncertainties: [] }
+  const oats = { isFood: true, foods: [{ name: 'rolled oats', label: null, searchTerms: ['oats rolled'], estimatedGrams: 200, portionDescription: null, confidence: 'high', notes: null }], uncertainties: [] }
+  type Asked = { messages: { content: string; images?: string[] }[] }
+  /** Ollama that answers rice first and oats from then on, and remembers what it was asked. */
+  function ollama() {
+    const asked: Asked[] = []
+    setEnv({ AI_PROVIDER: 'ollama' })
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      asked.push(JSON.parse(String(init.body)))
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(asked.length === 1 ? rice : oats) } }))
+    }))
+    return asked
+  }
+  const fix = (previous: string, note: string, buf?: Buffer) => {
+    const f = buf ? form(buf) : new FormData()
+    f.append('previous', previous)
+    f.append('note', note)
+    return f
+  }
+
+  it('asks the model again with its answer, the note and the photo, and replaces the old analysis', async () => {
+    const asked = ollama()
+    const first = (await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: form(jpeg) })).json.analysis
+    expect(first.result.candidates[0].name).toBe('cooked white rice')
+    const r = await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(first.id, '  That was porridge, 200 g  ', jpeg) })
+    expect(r.status).toBe(201)
+    const a = r.json.analysis
+    expect(a.id).not.toBe(first.id)
+    expect(a.result.correction).toBe('That was porridge, 200 g')
+    expect(a.result.candidates[0].name).toBe('rolled oats')
+    expect(a.result.candidates[0].matches[0].name).toMatch(/Oats/)
+    expect(asked[1].messages[0].images).toHaveLength(1)
+    expect(asked[1].messages[0].content).toContain('That was porridge, 200 g')
+    expect(asked[1].messages[0].content).toContain('"name":"cooked white rice"')
+    const [old] = await h.db.select().from(aiAnalyses).where(eq(aiAnalyses.id, first.id))
+    expect(old.status).toBe('discarded')
+    // the corrected one is what gets saved
+    const c = await call(confirm, 'POST', '/x', { cookie: alice.cookie, params: { id: a.id }, body: { date: '2026-10-09', mealSlot: 'breakfast', items: [{ foodId: a.result.candidates[0].matches[0].id, amount: 200, unit: 'g' }] } })
+    expect(c.status).toBe(201)
+  })
+
+  it('uses the kept photos when none are sent, and works from words alone when none are kept', async () => {
+    const asked = ollama()
+    await call(patchMe, 'PATCH', '/x', { cookie: alice.cookie, body: { settings: { photoRetentionDays: 7 } } })
+    const kept = (await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: form(jpeg) })).json.analysis
+    const [row] = await h.db.select().from(aiAnalyses).where(eq(aiAnalyses.id, kept.id))
+    const again = (await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(kept.id, 'porridge') })).json.analysis
+    expect(asked[1].messages[0].images).toHaveLength(1)
+    expect(again.photoCount).toBe(1)
+    // the old analysis is gone with its photo; the new one has its own copy
+    expect(existsSync(row.imagePath!)).toBe(false)
+    await call(discard, 'DELETE', '/x', { cookie: alice.cookie, params: { id: again.id } })
+    await call(patchMe, 'PATCH', '/x', { cookie: alice.cookie, body: { settings: { photoRetentionDays: 0 } } })
+
+    const plain = (await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: form(jpeg) })).json.analysis
+    const words = await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(plain.id, 'porridge') })
+    expect(words.status).toBe(201)
+    expect(asked[3].messages[0].images).toBeUndefined()
+    expect(asked[3].messages[0].content).toContain('no longer there')
+  })
+
+  it('allows only one running correction and blocks saving its original until it finishes', async () => {
+    const first = (await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: form(jpeg) })).json.analysis
+    setEnv({ AI_PROVIDER: 'ollama', AI_INLINE_WAIT_MS: '0' })
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => { finish = resolve })
+    const fetch = vi.fn(async () => {
+      await gate
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(oats) } }))
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    try {
+      const results = await Promise.all(['porridge', 'oats'].map((note) =>
+        call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(first.id, note) })))
+      expect(results.map((r) => r.status).sort()).toEqual([202, 409])
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const pending = results.find((r) => r.status === 202)!.json.analysis
+      expect(pending.result.previousId).toBe(first.id)
+      const save = await call(confirm, 'POST', '/x', {
+        cookie: alice.cookie, params: { id: first.id },
+        body: { date: '2026-10-09', mealSlot: 'breakfast', items: [{ foodId: first.result.candidates[0].matches[0].id, amount: 200, unit: 'g' }] },
+      })
+      expect(save.status).toBe(409)
+      finish()
+      await vi.waitFor(async () => {
+        expect((await call(getAnalysis, 'GET', '/x', { cookie: alice.cookie, params: { id: pending.id } })).json.analysis.status).toBe('done')
+      })
+    } finally {
+      finish()
+      setEnv({ AI_INLINE_WAIT_MS: undefined })
+    }
+  })
+
+  it('leaves the old analysis alone when the new one fails, and belongs to its owner', async () => {
+    const first = (await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: form(jpeg) })).json.analysis
+    expect((await call(analyze, 'POST', '/x', { cookie: bob.cookie, body: fix(first.id, 'porridge', jpeg) })).status).toBe(404)
+    expect((await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(first.id, '   ', jpeg) })).status).toBe(400)
+    expect((await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(first.id, 'x'.repeat(501), jpeg) })).status).toBe(400)
+    setEnv({ AI_PROVIDER: 'ollama', OLLAMA_BASE_URL: 'http://127.0.0.1:9' })
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed') }))
+    expect((await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(first.id, 'porridge', jpeg) })).status).toBe(503)
+    const [old] = await h.db.select().from(aiAnalyses).where(eq(aiAnalyses.id, first.id))
+    expect(old.status).toBe('done')
+    // a saved or discarded analysis is not corrected any more
+    await call(discard, 'DELETE', '/x', { cookie: alice.cookie, params: { id: first.id } })
+    expect((await call(analyze, 'POST', '/x', { cookie: alice.cookie, body: fix(first.id, 'porridge', jpeg) })).status).toBe(409)
+  })
+})
